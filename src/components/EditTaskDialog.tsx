@@ -32,7 +32,8 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { useSidebar } from '@/components/ui/sidebar';
 import { SidePanel } from '@/components/SidePanel';
 import { ScrollHintArea } from '@/components/ScrollHintArea';
-import { uploadTaskImage, getImageDisplayUrl } from '@/lib/taskImageStorage';
+import { getImageDisplayUrl } from '@/lib/taskImageStorage';
+import { MAX_TASK_IMAGES, toastTaskImageCap, imageFileFromClipboard, uploadTaskImageWithToast } from '@/lib/taskImageAttach';
 import { supabase } from '@/integrations/supabase/client';
 import { HandoffToAIDialog } from '@/components/HandoffToAIDialog';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
@@ -42,7 +43,11 @@ interface EditTaskDialogProps {
   task: Task;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onUpdateTask: (task: Task) => void;
+  /** `imagesBaseline` = the photo list this pane was seeded with. The save treats
+   * a photo as removed only when it was in that baseline and is gone from the pane,
+   * so a photo that reached the task while the pane was open (list paste, realtime,
+   * MCP add_task_image) is never dropped by a Save. */
+  onUpdateTask: (task: Task, imagesBaseline: string[]) => void;
   projects?: Project[];
   onAssigned?: (taskId: string, email: string) => void;
   desktopDocked?: boolean;
@@ -122,6 +127,8 @@ export const EditTaskDialog = ({
   const prevSidebarOpen = useRef<boolean | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  // The photo list the pane was seeded with (event-handler-only data, read on Save).
+  const imagesBaselineRef = useRef<string[]>([]);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const { preferences, updatePreferences } = useUserPreferences(userId);
@@ -140,7 +147,7 @@ export const EditTaskDialog = ({
     supabase.auth.getUser().then(({ data }) => setUserId(data.user?.id ?? null));
   }, []);
 
-  const MAX_IMAGES = 8;
+  const MAX_IMAGES = MAX_TASK_IMAGES;
 
   useEffect(() => {
     if (isMobile) return;
@@ -172,6 +179,7 @@ export const EditTaskDialog = ({
       setEndDate(task.endDate);
       setDueDate(task.dueDate);
       setImages(task.images || []);
+      imagesBaselineRef.current = task.images || [];
       setSelectedProjectId(task.projectId || null);
     }
   }, [task, open]);
@@ -196,16 +204,13 @@ export const EditTaskDialog = ({
 
   const uploadImageFile = useCallback(async (file: File | Blob) => {
     if (!userId) {
-      toast({ title: 'Not authenticated', variant: 'destructive' });
+      await uploadTaskImageWithToast(file, userId);
       return;
     }
     try {
       setUploading(true);
-      const path = await uploadTaskImage(file, userId);
-      setImages((prev) => [...prev, path]);
-      toast({ title: 'Image uploaded', description: 'Image uploaded successfully' });
-    } catch (err: any) {
-      toast({ title: 'Upload failed', description: err.message, variant: 'destructive' });
+      const path = await uploadTaskImageWithToast(file, userId);
+      if (path) setImages((prev) => [...prev, path]);
     } finally {
       setUploading(false);
     }
@@ -217,21 +222,17 @@ export const EditTaskDialog = ({
     const handleGlobalPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
+      if (!Array.from(items).some((item) => item.type.indexOf('image') !== -1)) return;
 
-      for (let i = 0; i < items.length; i++) {
-        if (items[i].type.indexOf('image') !== -1) {
-          if (images.length >= MAX_IMAGES) {
-            toast({ title: 'Maximum images reached', description: 'You can only add up to 8 images per task', variant: 'destructive' });
-            return;
-          }
+      if (images.length >= MAX_IMAGES) {
+        toastTaskImageCap();
+        return;
+      }
 
-          e.preventDefault();
-          const blob = items[i].getAsFile();
-          if (blob) {
-            uploadImageFile(blob);
-          }
-          break;
-        }
+      e.preventDefault();
+      const blob = imageFileFromClipboard(e.clipboardData);
+      if (blob) {
+        uploadImageFile(blob);
       }
     };
 
@@ -245,7 +246,7 @@ export const EditTaskDialog = ({
 
     const remaining = MAX_IMAGES - images.length;
     if (remaining <= 0) {
-      toast({ title: 'Maximum images reached', description: 'You can only add up to 8 images per task', variant: 'destructive' });
+      toastTaskImageCap();
       return;
     }
 
@@ -287,7 +288,7 @@ export const EditTaskDialog = ({
       projectId: selectedProjectId || undefined,
     };
 
-    onUpdateTask(updatedTask);
+    onUpdateTask(updatedTask, imagesBaselineRef.current);
     onOpenChange(false);
     toast({ title: 'Task updated', description: 'Your task has been updated successfully' });
   };

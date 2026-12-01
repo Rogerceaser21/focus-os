@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import Fuse from 'fuse.js';
@@ -83,6 +83,8 @@ import {
   PIN_LIMIT_MESSAGE,
 } from '@/lib/projectTree';
 import { buildSenderSharedMaps, type RawSharedItemRow } from '@/lib/sharedItems';
+import { MAX_TASK_IMAGES, imageFileFromClipboard, toastTaskImageCap, toastTaskImagePaneOpen, toastTaskImageUploaded, uploadTaskImageWithToast } from '@/lib/taskImageAttach';
+import { deleteTaskImage } from '@/lib/taskImageStorage';
 import { TaskListSkeleton, AppBootSkeleton, LoadErrorPanel } from '@/components/AppSkeletons';
 
 // Special-list identity (icon + label + colour + whether Share applies). ONE
@@ -1752,7 +1754,11 @@ https://www.skyscanner.com`,
     // Toast is fired by AddTaskDialog; do not duplicate it here.
     return true;
   };
-  const handleUpdateTask = async (updatedTask: Task) => {
+  // `imagesBaseline` (Edit pane saves only): the photo list the pane was seeded
+  // with. Removal is then judged against what the pane SAW, not against the live
+  // list, so a photo that arrived while the pane was open (list paste, realtime,
+  // MCP) is never read as "removed" by a Save that did not touch it.
+  const handleUpdateTask = async (updatedTask: Task, opts?: { imagesBaseline?: string[] }) => {
     // Collaborative project completion gating:
     // If a collaborator (non-owner) tries to mark a task as 'completed' in a shared project,
     // instead set completedByEmail so the owner can acknowledge via "Move to Done"
@@ -1797,7 +1803,7 @@ https://www.skyscanner.com`,
     // incomplete on a big account, so an empty array on screen means "not loaded
     // here", never "the user removed them". Unchanged photos leave the column out of
     // the payload altogether, so a save can no longer wipe what it never saw.
-    const originalImages = originalTask?.images ?? [];
+    const originalImages = opts?.imagesBaseline ?? originalTask?.images ?? [];
     const paneImages = updatedTask.images ?? [];
     const imagesChanged = originalImages.length !== paneImages.length
       || originalImages.some((p, i) => p !== paneImages[i]);
@@ -1958,6 +1964,210 @@ https://www.skyscanner.com`,
       return new Set([taskId]);
     });
   };
+
+  // ---- Paste or drop a photo straight onto the open task (Stage 2, 2026-12-01) ----
+  // Igor: "If I want to paste a picture I have to be in edit task mode... that's
+  // annoying." On the list view, with exactly ONE task open and no dialog, pane or
+  // sheet up, Cmd/Ctrl+V with an image on the clipboard, or an image file dropped
+  // on that task's card, attaches the image to it. Same upload as the Edit Task
+  // pane (src/lib/taskImageAttach.ts -> uploadTaskImage) and the SAME save:
+  // handleUpdateTask, whose TP5 merge reads the stored row, so a list that has not
+  // hydrated its photos yet can never write a short list over them.
+  //
+  // The candidate is derived during render. Full density has no single open task
+  // (every card shows open and the clicked id is invisible), so it has none.
+  const attachCandidateId = viewMode === 'list' && globalCardView !== 'full' && expandedTaskIds.size === 1
+    ? expandedTaskIds.values().next().value as string
+    : null;
+  const attachCandidate = attachCandidateId ? allTasks.find(t => t.id === attachCandidateId) ?? null : null;
+  // Received shared tasks are locked for editing (EditTaskDialog's isReceivedSharedTask).
+  const imageDropTaskId = attachCandidate && !attachCandidate.assignedToEmail && !editingTask && !addTaskDialogOpen
+    ? attachCandidate.id
+    : null;
+
+  // Event-handler-only data: refreshed after every commit, read inside listeners.
+  const attachLatestRef = useRef({ allTasks, editingTask, addTaskDialogOpen, userId: user?.id ?? null });
+  useLayoutEffect(() => {
+    attachLatestRef.current = { allTasks, editingTask, addTaskDialogOpen, userId: user?.id ?? null };
+  });
+
+  /** True while any pane, dialog or sheet is up: that surface owns the task's photos. */
+  const isAttachBlockedByPane = (): boolean => {
+    const latest = attachLatestRef.current;
+    if (latest.editingTask || latest.addTaskDialogOpen) return true;
+    // Anything modal or docked (incl. dialogs owned by a row, e.g. AI handoff) owns the paste.
+    return !!document.querySelector('[role="dialog"], [role="alertdialog"], [data-side-panel]');
+  };
+
+  /** The open task photos may be attached to right now, or null. Checked at event time. */
+  const resolveAttachTarget = (taskId: string | null): Task | null => {
+    if (!taskId) return null;
+    if (isAttachBlockedByPane()) return null;
+    const task = attachLatestRef.current.allTasks.find(t => t.id === taskId);
+    if (!task || task.assignedToEmail) return null;
+    // The open task's card must actually be on screen (not another tab or view).
+    const cardEl = document.querySelector(`[data-task-card][data-task-id="${CSS.escape(taskId)}"]`);
+    if (!cardEl || cardEl.getClientRects().length === 0) return null;
+    return task;
+  };
+
+  const readStoredImages = async (taskId: string): Promise<string[] | null> => {
+    const { data, error } = await supabase
+      .from('focusos_tasks')
+      .select('images')
+      .eq('id', taskId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return Array.isArray(data.images)
+      ? (data.images as unknown[]).filter((p): p is string => typeof p === 'string')
+      : [];
+  };
+
+  const applyAttachedImages = (taskId: string, images: string[]) => {
+    setAllTasks(prev => prev.map(t => (t.id === taskId ? { ...t, images } : t)));
+    // Same bookkeeping as handleUpdateTask's TP1 step: the hydrated map is what a
+    // later merge or an image-less realtime row falls back to.
+    if (!hydratedImagesRef.current) hydratedImagesRef.current = new Map();
+    hydratedImagesRef.current.set(taskId, images);
+  };
+
+  /**
+   * Images-only save for a list attach: read the stored row, append the path, and
+   * PATCH the `images` column alone. No other column is written (a title blur or a
+   * tick that lands meanwhile is never reverted from screen state) and none of
+   * handleUpdateTask's side effects run (completion sync, shared-project redirect).
+   *
+   * 'saved'   the row holds the path;
+   * 'absent'  the row provably does not hold it (safe to delete the object);
+   * 'unknown' the outcome could not be read back (KEEP the object: an orphan is
+   *           acceptable, deleting a photo the row points to is not).
+   * A failed or unclear PATCH (error, lost reply, 0 rows) is never taken at its
+   * word: the row is re-read, because the write may have committed on the server
+   * while the reply was lost (network drop, the laptop sleeping mid-request).
+   */
+  const saveAttachedImage = async (taskId: string, path: string): Promise<'saved' | 'absent' | 'unknown'> => {
+    const stored = await readStoredImages(taskId);
+    if (!stored) return 'absent'; // nothing was written: no PATCH was sent
+    const final = stored.includes(path) ? stored : [...stored, path];
+    let reply: { data: { id: string }[] | null; error: unknown; status?: number } = { data: null, error: null };
+    try {
+      reply = await supabase
+        .from('focusos_tasks')
+        .update({ images: final })
+        .eq('id', taskId)
+        .select('id');
+    } catch (err) {
+      reply = { data: null, error: err };
+    }
+    if (!reply.error && reply.data && reply.data.length === 1) {
+      applyAttachedImages(taskId, final);
+      return 'saved';
+    }
+    const after = await readStoredImages(taskId);
+    if (!after) return 'unknown';
+    if (after.includes(path)) {
+      applyAttachedImages(taskId, after);
+      return 'saved';
+    }
+    // The row does not hold the path right now. That is only PROOF the write did
+    // not happen when the server itself answered (a real HTTP status). With no
+    // answer at all (dropped connection: status 0 or a thrown fetch) the write
+    // may still be committing behind this read, so the object is kept.
+    const answered = typeof reply.status === 'number' && reply.status >= 200;
+    return answered ? 'absent' : 'unknown';
+  };
+
+  // One attach at a time: two overlapping pastes (or a multi-file drop) would both
+  // read the stored row before either wrote, and the second write would drop the
+  // first photo.
+  const attachQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const attachImagesToTask = (taskId: string, files: File[]) => {
+    const run = async () => {
+      // One gesture, at most one "the edit form is open" toast.
+      const stopForPane = () => { toastTaskImagePaneOpen(); };
+      for (const file of files) {
+        // A pane opened since the paste/drop owns the photos from here: the rest
+        // of the files are dropped (re-checked before every upload and every save).
+        if (!resolveAttachTarget(taskId)) {
+          if (isAttachBlockedByPane()) stopForPane();
+          return;
+        }
+        // The cap is judged against the STORED row: the list is slim until photo
+        // hydration lands, so the screen can read 0 while the row holds 8. Checked
+        // before the upload so a refused photo leaves no object behind.
+        const stored = await readStoredImages(taskId);
+        if (!stored) {
+          toast.error('Photos not saved, try again');
+          return;
+        }
+        const onScreen = attachLatestRef.current.allTasks.find(t => t.id === taskId)?.images?.length ?? 0;
+        if (Math.max(stored.length, onScreen) >= MAX_TASK_IMAGES) {
+          toastTaskImageCap();
+          return;
+        }
+        if (isAttachBlockedByPane()) { stopForPane(); return; }
+        const path = await uploadTaskImageWithToast(file, attachLatestRef.current.userId, { announce: false });
+        if (!path) return;
+        // Pane opened, or the task went away, while the upload ran, BEFORE any save
+        // was attempted: never save behind the pane's back, and leave no orphan.
+        if (isAttachBlockedByPane()) {
+          await deleteTaskImage(path);
+          stopForPane();
+          return;
+        }
+        if (!attachLatestRef.current.allTasks.some(t => t.id === taskId)) {
+          await deleteTaskImage(path);
+          return;
+        }
+        const outcome = await saveAttachedImage(taskId, path);
+        if (outcome === 'saved') {
+          toastTaskImageUploaded();
+          continue;
+        }
+        // Only a save the row provably did not take may remove the object.
+        if (outcome === 'absent') await deleteTaskImage(path);
+        toast.error('Photos not saved, try again');
+        return;
+      }
+    };
+    attachQueueRef.current = attachQueueRef.current
+      .then(run)
+      .catch((err) => { console.warn('[Index] photo attach failed:', err); });
+  };
+
+  const handleImageDrop = (task: Task, files: File[]) => {
+    const target = resolveAttachTarget(task.id);
+    if (!target) return;
+    attachImagesToTask(target.id, files);
+  };
+
+  // Listening only while there is an open task to attach to: with none, a paste
+  // anywhere behaves exactly as before (no handler, no toast).
+  useEffect(() => {
+    if (!attachCandidateId) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const file = imageFileFromClipboard(e.clipboardData);
+      if (!file) return; // plain text: untouched
+      const target = resolveAttachTarget(attachCandidateId);
+      if (!target) return;
+      const active = document.activeElement as HTMLElement | null;
+      const inTextField = !!active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable);
+      if (inTextField) {
+        // Only the open task's own inline editor hands an image paste over, and
+        // only when the clipboard carries no text (a Word/Excel copy carries text
+        // AND a picture: that keeps pasting as text, as today).
+        const ownCard = active!.closest('[data-task-card]');
+        if (!ownCard || ownCard.getAttribute('data-task-id') !== target.id) return;
+        if (Array.from(e.clipboardData?.types ?? []).includes('text/plain')) return;
+      }
+      e.preventDefault();
+      attachImagesToTask(target.id, [file]);
+    };
+    document.addEventListener('paste', handlePaste);
+    return () => document.removeEventListener('paste', handlePaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachCandidateId]);
 
   const handleAssignTask = (task: Task) => {
     setTaskToShare(task);
@@ -3397,6 +3607,8 @@ https://www.skyscanner.com`,
                   projects={projects}
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
+                  imageDropTaskId={imageDropTaskId}
+                  onImageDrop={handleImageDrop}
                 />
               </TabsContent>
 
@@ -3417,6 +3629,8 @@ https://www.skyscanner.com`,
                   projects={projects}
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
+                  imageDropTaskId={imageDropTaskId}
+                  onImageDrop={handleImageDrop}
                 />
               </TabsContent>
 
@@ -3437,6 +3651,8 @@ https://www.skyscanner.com`,
                   projects={projects}
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
+                  imageDropTaskId={imageDropTaskId}
+                  onImageDrop={handleImageDrop}
                 />
               </TabsContent>
 
@@ -3457,6 +3673,8 @@ https://www.skyscanner.com`,
                   projects={projects}
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
+                  imageDropTaskId={imageDropTaskId}
+                  onImageDrop={handleImageDrop}
                 />
               </TabsContent>
             </Tabs> : viewMode === 'grid' ? <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as any)} className="w-full flex flex-col flex-1 min-h-0 gap-2.5">
@@ -3535,8 +3753,8 @@ https://www.skyscanner.com`,
                       setEditingTask(null);
                     }
                   }}
-                  onUpdateTask={async (updatedTask) => {
-                    await handleUpdateTask(updatedTask);
+                  onUpdateTask={async (updatedTask, imagesBaseline) => {
+                    await handleUpdateTask(updatedTask, { imagesBaseline });
                     setEditingTask(null);
                   }}
                   // O2 2026-08-23: the Edit Task sheet's share icon only ever called
@@ -3633,8 +3851,8 @@ https://www.skyscanner.com`,
               closeEditPane();
             }
           }}
-          onUpdateTask={async (updatedTask) => {
-            await handleUpdateTask(updatedTask);
+          onUpdateTask={async (updatedTask, imagesBaseline) => {
+            await handleUpdateTask(updatedTask, { imagesBaseline });
             closeEditPane();
           }}
           // O2 2026-08-23: the Edit Task sheet's share icon only ever called

@@ -44,6 +44,9 @@ interface DraggableTaskListProps {
    * list only forwards it, so the label logic lives in exactly one place. */
   getScopeLabel?: (task: Task) => { name: string; color: string } | undefined;
   isReorderMode?: boolean;
+  /** The one task whose card accepts dropped photos (Index decides), or null. */
+  imageDropTaskId?: string | null;
+  onImageDrop?: (task: Task, files: File[]) => void;
 }
 
 const PRIORITY_ORDER: TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
@@ -71,6 +74,7 @@ interface SortableTaskItemProps {
   projects: Project[];
   scopeLabel?: { name: string; color: string };
   isReorderMode?: boolean;
+  onImageDrop?: (files: File[]) => void;
 }
 
 const SortableTaskItem = ({
@@ -89,6 +93,7 @@ const SortableTaskItem = ({
   projects,
   scopeLabel,
   isReorderMode,
+  onImageDrop,
 }: SortableTaskItemProps) => {
   const {
     attributes,
@@ -134,6 +139,7 @@ const SortableTaskItem = ({
           onTaskClick={onTaskClick}
           projects={projects}
           scopeLabel={scopeLabel}
+          onImageDrop={onImageDrop}
         />
       </div>
     </div>
@@ -157,6 +163,8 @@ export const DraggableTaskList = ({
   projects,
   getScopeLabel,
   isReorderMode,
+  imageDropTaskId,
+  onImageDrop,
 }: DraggableTaskListProps) => {
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -355,6 +363,7 @@ export const DraggableTaskList = ({
                       projects={projects}
                       scopeLabel={getScopeLabel?.(task)}
                       isReorderMode={isReorderMode}
+                      onImageDrop={onImageDrop && imageDropTaskId === task.id ? (files) => onImageDrop(task, files) : undefined}
                     />
                   ))}
                 </div>

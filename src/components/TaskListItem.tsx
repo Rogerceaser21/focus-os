@@ -32,6 +32,7 @@ import { format } from 'date-fns';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { parseLinks } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
+import { dragCarriesFiles, imageFilesFromDrop } from '@/lib/taskImageAttach';
 
 interface TaskListItemProps {
   task: Task;
@@ -50,6 +51,10 @@ interface TaskListItemProps {
   /** Sub-project caption (P4): set only when this row is showing inside a
    * PARENT project's view and the task actually lives in one of its subs. */
   scopeLabel?: { name: string; color: string };
+  /** Set only on the ONE open task the user can attach photos to (Index decides).
+   * Image files dropped on the card are handed here. Absent = the card ignores
+   * file drags exactly as before. */
+  onImageDrop?: (files: File[]) => void;
 }
 
 const priorityColors = {
@@ -65,7 +70,7 @@ const statusColors = {
   completed: 'bg-secondary text-foreground border-border',
 };
 
-export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel }: TaskListItemProps) => {
+export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop }: TaskListItemProps) => {
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
   const { user } = useAuth();
   const { preferences } = useUserPreferences(user?.id);
@@ -300,6 +305,44 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   };
 
 
+  // Photo drop (Stage 2, 2026-12-01). Only the open task gets `onImageDrop`, so
+  // every other card ignores file drags as before. The enter/leave counter keeps
+  // the highlight steady while the pointer crosses the card's children; the
+  // highlight itself is derived during render (`imageDragOver && onImageDrop`),
+  // so a card that stops being the drop target mid-drag loses it on its own.
+  // A drop never reaches handleCardClick (the browser fires no click for a drop),
+  // so it cannot toggle the card.
+  const [imageDragOver, setImageDragOver] = useState(false);
+  const imageDragDepthRef = useRef(0);
+  const showImageDrop = imageDragOver && !!onImageDrop;
+  const imageDropHandlers = onImageDrop ? {
+    onDragEnter: (e: React.DragEvent) => {
+      if (!dragCarriesFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      imageDragDepthRef.current += 1;
+      setImageDragOver(true);
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!dragCarriesFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!dragCarriesFiles(e.dataTransfer)) return;
+      imageDragDepthRef.current = Math.max(0, imageDragDepthRef.current - 1);
+      if (imageDragDepthRef.current === 0) setImageDragOver(false);
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!dragCarriesFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      imageDragDepthRef.current = 0;
+      setImageDragOver(false);
+      const files = imageFilesFromDrop(e.dataTransfer);
+      if (files.length > 0) onImageDrop(files);
+    },
+  } : {};
+
   // Sync checkbox with task status
   useEffect(() => {
     setIsChecked(task.status === 'completed');
@@ -479,9 +522,12 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
       <>
       <div
         data-task-card
-        className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}
+        data-task-id={task.id}
+        data-image-drop-over={showImageDrop ? 'true' : undefined}
+        className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
         onClick={handleCardClick}
+        {...imageDropHandlers}
       >
         <div className="flex items-center gap-1 min-w-0">
           <Checkbox
@@ -648,9 +694,12 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
     <>
       <div 
         data-task-card
-        className={`group w-full glass-card rounded-lg p-1.5 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}
+        data-task-id={task.id}
+        data-image-drop-over={showImageDrop ? 'true' : undefined}
+        className={`group w-full glass-card rounded-lg p-1.5 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
         onClick={isMobile && globalViewMode === 'compact' ? undefined : handleCardClick}
+        {...imageDropHandlers}
       >
         {/* Mobile/Tablet Layout */}
         <div className="flex flex-col gap-1 lg:hidden">
