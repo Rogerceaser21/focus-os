@@ -266,6 +266,39 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
     setIsEditingDescription(true);
   };
 
+  // A press that starts on the text and is released elsewhere inside the card
+  // (a text-selection drag) makes the browser fire `click` on the card itself,
+  // the nearest common ancestor of the two points. That is not a click on the
+  // task: without this guard the release toggled the card shut mid-selection
+  // and took the inline editor down with it, unsaved text included, because a
+  // focused textarea that unmounts fires no blur (Igor, 2026-12-01: "it just
+  // closed by itself"). A click only reaches here with a target other than the
+  // pressed element when press and release landed on different elements, so:
+  //   - a press that began inside an inline editor never toggles the card;
+  //   - a mouse or pen press that travelled more than 6 px never toggles it.
+  // A finger tap that drifts keeps working (touch cannot drag-select text), and
+  // keyboard-made clicks (detail 0) carry no press and always pass.
+  const cardPressRef = useRef<{ x: number; y: number; target: EventTarget | null; inEditor: boolean; touch: boolean } | null>(null);
+  const handleCardPointerDown = (e: React.PointerEvent) => {
+    const el = e.target as HTMLElement | null;
+    cardPressRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      target: e.target,
+      inEditor: !!el?.closest?.('textarea, input'),
+      touch: e.pointerType === 'touch',
+    };
+  };
+  const handleCardClick = (e: React.MouseEvent) => {
+    const press = cardPressRef.current;
+    cardPressRef.current = null;
+    if (e.detail > 0 && press && press.target !== e.target) {
+      if (press.inEditor) return;
+      if (!press.touch && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
+    }
+    onTaskClick();
+  };
+
 
   // Sync checkbox with task status
   useEffect(() => {
@@ -447,7 +480,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
       <div
         data-task-card
         className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}
-        onClick={onTaskClick}
+        onPointerDownCapture={handleCardPointerDown}
+        onClick={handleCardClick}
       >
         <div className="flex items-center gap-1 min-w-0">
           <Checkbox
@@ -615,7 +649,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
       <div 
         data-task-card
         className={`group w-full glass-card rounded-lg p-1.5 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}
-        onClick={isMobile && globalViewMode === 'compact' ? undefined : onTaskClick}
+        onPointerDownCapture={handleCardPointerDown}
+        onClick={isMobile && globalViewMode === 'compact' ? undefined : handleCardClick}
       >
         {/* Mobile/Tablet Layout */}
         <div className="flex flex-col gap-1 lg:hidden">
