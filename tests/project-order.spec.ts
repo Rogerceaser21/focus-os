@@ -270,7 +270,7 @@ const pinnedOrder = (page: Page): Promise<string[]> =>
     return Array.from(list.children).map((entry) => {
       const el = entry.matches('[data-testid^="pinned-row-"]')
         ? entry
-        : entry.querySelector('[data-testid^="select-project-"]');
+        : entry.querySelector('[data-testid^="pinned-row-"], [data-testid^="select-project-"]');
       return (el?.textContent ?? '').trim();
     });
   });

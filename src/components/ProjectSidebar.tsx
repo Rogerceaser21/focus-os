@@ -2474,19 +2474,26 @@ export const ProjectSidebar = ({
                       entry.kind === 'block' ? (
                         renderProjectBlock(entry.node)
                       ) : (
-                        <Button
-                          key={`pinned-${entry.project.id}`}
-                          variant={selectedProjectId === entry.project.id ? 'secondary' : 'ghost'}
-                          className="w-full justify-start gap-2"
-                          data-testid={`pinned-row-${entry.project.id}`}
-                          onClick={() => {
-                            handleSelectProject(entry.project.id);
-                            if (isMobile) setOpenMobile(false);
-                          }}
-                        >
-                          <Folder className="h-4 w-4" style={{ color: entry.project.color }} />
-                          <span className="truncate">{entry.project.name}</span>
-                        </Button>
+                        /* A pinned sub's shortcut wears the SAME row shell a
+                           top-level block row uses (flex gap-1 wrapper, the 22px
+                           tree gutter while any parent has subs, flex-1 button),
+                           so every row in Pinned shares one left edge and the
+                           shortcut never reads as a child of the row above it. */
+                        <div key={`pinned-${entry.project.id}`} className="w-full flex items-center gap-1">
+                          {treeGutter && <span className="shrink-0 w-[22px]" aria-hidden="true" />}
+                          <Button
+                            variant={selectedProjectId === entry.project.id ? 'secondary' : 'ghost'}
+                            className="flex-1 justify-start gap-2 min-w-0"
+                            data-testid={`pinned-row-${entry.project.id}`}
+                            onClick={() => {
+                              handleSelectProject(entry.project.id);
+                              if (isMobile) setOpenMobile(false);
+                            }}
+                          >
+                            <Folder className="h-4 w-4 shrink-0" style={{ color: entry.project.color }} />
+                            <span className="truncate">{entry.project.name}</span>
+                          </Button>
+                        </div>
                       ),
                     )}
                   </div>
