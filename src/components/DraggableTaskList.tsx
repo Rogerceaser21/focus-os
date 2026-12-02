@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react';
-import { createPortal } from 'react-dom';
+import { useState, useMemo, useRef, useLayoutEffect, useEffect } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import {
   DndContext,
   closestCenter,
@@ -24,6 +24,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { Task, Project, TaskPriority } from '@/types/task';
 import { TaskListItem } from '@/components/TaskListItem';
 import { GripVertical } from 'lucide-react';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { TaskFoldController, prefersReducedMotion } from '@/lib/taskFold';
 
 interface DraggableTaskListProps {
   tasks: Task[];
@@ -47,6 +49,10 @@ interface DraggableTaskListProps {
   /** The one task whose card accepts dropped photos (Index decides), or null. */
   imageDropTaskId?: string | null;
   onImageDrop?: (task: Task, files: File[]) => void;
+  /** Animate a task opening and closing and keep the clicked row in place (desktop, Compact
+   * density, Stage 3). Index sets it only on the visible tab's list; every other user of this
+   * list (and of TaskListItem) keeps the instant change. */
+  foldMotion?: boolean;
 }
 
 const PRIORITY_ORDER: TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
@@ -75,6 +81,7 @@ interface SortableTaskItemProps {
   scopeLabel?: { name: string; color: string };
   isReorderMode?: boolean;
   onImageDrop?: (files: File[]) => void;
+  foldClosing?: boolean;
 }
 
 const SortableTaskItem = ({
@@ -94,6 +101,7 @@ const SortableTaskItem = ({
   scopeLabel,
   isReorderMode,
   onImageDrop,
+  foldClosing,
 }: SortableTaskItemProps) => {
   const {
     attributes,
@@ -140,6 +148,7 @@ const SortableTaskItem = ({
           projects={projects}
           scopeLabel={scopeLabel}
           onImageDrop={onImageDrop}
+          foldClosing={foldClosing}
         />
       </div>
     </div>
@@ -165,8 +174,68 @@ export const DraggableTaskList = ({
   isReorderMode,
   imageDropTaskId,
   onImageDrop,
+  foldMotion = false,
 }: DraggableTaskListProps) => {
   const [activeId, setActiveId] = useState<string | null>(null);
+
+  // ---- Open/close fold (Stage 3, 2026-12-02) ----
+  // A task that is closing stays rendered OPEN until its fold has shrunk it to its closed height,
+  // so the fold clips the text instead of swapping it out. "closing" is a during-render STATE
+  // latch derived from the change of expandedTaskIds (React's adjust-state-while-rendering
+  // pattern; never a ref, never a post-paint effect). The heights and the place-keeping are plain
+  // DOM work in TaskFoldController (src/lib/taskFold.ts).
+  const isMobile = useIsMobile();
+  const foldOn = foldMotion && !isMobile && globalViewMode === 'compact' && !isReorderMode && !prefersReducedMotion();
+  const [fold, setFold] = useState(() => ({ prev: expandedTaskIds, mode: globalViewMode, closing: new Set<string>() }));
+  let closingIds = fold.closing;
+  if (fold.prev !== expandedTaskIds || fold.mode !== globalViewMode) {
+    const next = new Set<string>();
+    if (foldOn && fold.mode === globalViewMode) {
+      for (const id of fold.closing) if (!expandedTaskIds.has(id)) next.add(id);
+      for (const id of fold.prev) if (!expandedTaskIds.has(id)) next.add(id);
+    }
+    closingIds = next;
+    setFold({ prev: expandedTaskIds, mode: globalViewMode, closing: next });
+  } else if (!foldOn && fold.closing.size > 0) {
+    closingIds = new Set();
+    setFold({ ...fold, closing: closingIds });
+  }
+  const foldRef = useRef<TaskFoldController | null>(null);
+  if (!foldRef.current) foldRef.current = new TaskFoldController();
+  const foldCtl = foldRef.current;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const plannedRef = useRef(expandedTaskIds);
+  useLayoutEffect(() => {
+    foldCtl.setRoot(listRef.current);
+    foldCtl.onClosed = (ids) => {
+      flushSync(() => setFold((f) => {
+        if (!ids.some((id) => f.closing.has(id))) return f;
+        const rest = new Set(f.closing); ids.forEach((id) => rest.delete(id));
+        return { ...f, closing: rest };
+      }));
+    };
+  });
+  useLayoutEffect(() => {
+    if (plannedRef.current === expandedTaskIds) return;
+    plannedRef.current = expandedTaskIds;
+    // Desktop only. The phone path (and Full / Minimal density) is untouched.
+    if (!foldMotion || isMobile || isReorderMode) { foldCtl.cancel(); return; }
+    if (globalViewMode !== 'compact' || !foldCtl.isVisible()) { foldCtl.cancel(); return; }
+    if (!foldOn) { foldCtl.holdOnce(); return; } // reduced motion: instant, same end place
+    const doneNow = foldCtl.plan(expandedTaskIds, closingIds);
+    if (doneNow.length) {
+      // pre-paint, synchronous: a card with nothing to fold is committed closed in this same frame
+      setFold((f) => {
+        const rest = new Set(f.closing); doneNow.forEach((id) => rest.delete(id));
+        return rest.size === f.closing.size ? f : { ...f, closing: rest };
+      });
+    }
+  }, [expandedTaskIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => foldCtl.dispose(), [foldCtl]);
+  const handleItemClick = (taskId: string) => {
+    if (foldMotion && !isMobile) foldCtl.capture(taskId);
+    onTaskClick(taskId);
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -328,7 +397,7 @@ export const DraggableTaskList = ({
         {/* Derived during render, never patched by an effect: while reorder mode
             is on the list is unselectable, so iOS cannot raise its selection
             loupe/highlight over the rows mid-drag. */}
-        <div className={`flex flex-col gap-1${isReorderMode ? ' lg-reorder-lock' : ''}`}>
+        <div ref={listRef} className={`flex flex-col gap-1${isReorderMode ? ' lg-reorder-lock' : ''}`}>
           {PRIORITY_ORDER.map((priority) => {
             const tasksInGroup = groupedTasks[priority];
             if (tasksInGroup.length === 0) return null;
@@ -359,7 +428,8 @@ export const DraggableTaskList = ({
                       onDeleteTask={onDeleteTask}
                       globalViewMode={globalViewMode}
                       isIndividuallyExpanded={expandedTaskIds.has(task.id)}
-                      onTaskClick={() => onTaskClick(task.id)}
+                      onTaskClick={() => handleItemClick(task.id)}
+                      foldClosing={closingIds.has(task.id)}
                       projects={projects}
                       scopeLabel={getScopeLabel?.(task)}
                       isReorderMode={isReorderMode}

@@ -55,6 +55,10 @@ interface TaskListItemProps {
    * Image files dropped on the card are handed here. Absent = the card ignores
    * file drags exactly as before. */
   onImageDrop?: (files: File[]) => void;
+  /** The task is closing and its fold is still running (DraggableTaskList, Stage 3): keep the
+   * OPEN markup on screen until the fold reaches the closed height, so the text is clipped by the
+   * fold instead of vanishing. */
+  foldClosing?: boolean;
 }
 
 const priorityColors = {
@@ -70,7 +74,7 @@ const statusColors = {
   completed: 'bg-secondary text-foreground border-border',
 };
 
-export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop }: TaskListItemProps) => {
+export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
   const { user } = useAuth();
   const { preferences } = useUserPreferences(user?.id);
@@ -122,7 +126,17 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   const [isChecked, setIsChecked] = useState(task.status === 'completed');
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const [isTitleExpanded, setIsTitleExpanded] = useState(false);
-  const isExpanded = isIndividuallyExpanded || globalViewMode === 'full';
+  const isExpanded = isIndividuallyExpanded || globalViewMode === 'full' || foldClosing;
+  // Derived during render: a description opened for reading only shows while the card is open.
+  // (The reset effect below clears the state after paint; reading it raw let a closed card show its
+  // unclamped text and link chips for one frame, and made the closed height wrong.)
+  // While the card folds shut it keeps the read view it had when the fold began: the same press
+  // that closes the task (a click outside every card) also collapses the description, and letting
+  // that land mid-fold would re-clamp 30 lines to 2 in one frame. During-render STATE latch.
+  const wantDescriptionOpen = isDescriptionExpanded && isExpanded;
+  const [foldDescriptionOpen, setFoldDescriptionOpen] = useState(false);
+  if (!foldClosing && foldDescriptionOpen !== wantDescriptionOpen) setFoldDescriptionOpen(wantDescriptionOpen);
+  const descriptionOpen = foldClosing ? foldDescriptionOpen : wantDescriptionOpen;
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const titleDisplayRef = useRef<HTMLHeadingElement>(null);
@@ -261,6 +275,9 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
     if (isMobile) { onEditTask?.(task); return; }
     if (!isIndividuallyExpanded) {
       onTaskClick();
+      // Clicked while it was still folding shut: this click re-opens it for reading (its old
+      // read state is still set because the card never finished closing), never straight to typing.
+      if (foldClosing) { setIsDescriptionExpanded(true); return; }
     }
     if (!isDescriptionExpanded) {
       // First tap: expand the card into read view (links clickable + wrapped). Do NOT enter edit yet.
@@ -375,6 +392,12 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
         return;
       }
 
+      // Compact density, this task open: the same press closes the whole task (Index's own
+      // click-outside), and the card's reset clears the read view once its fold has finished.
+      // Collapsing it here first committed a separate frame that re-clamped the text to 2 lines
+      // before the fold began (each document listener gets its own microtask flush).
+      if (isIndividuallyExpanded && globalViewMode === 'compact') return;
+
       // Collapse description and exit edit mode
       setIsDescriptionExpanded(false);
       setIsEditingDescription(false);
@@ -384,7 +407,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
     return () => {
       document.removeEventListener('pointerdown', handleClickOutside);
     };
-  }, [isDescriptionExpanded, isEditingDescription]);
+  }, [isDescriptionExpanded, isEditingDescription, isIndividuallyExpanded, globalViewMode]);
 
   // Click-outside detection to auto-collapse title
   useEffect(() => {
@@ -831,7 +854,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             ) : (
               <p 
                 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${isDescriptionExpanded ? '' : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   captureDescriptionCaret(e);
@@ -850,7 +873,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             )}
           </div>
 
-          {(isExpanded || isDescriptionExpanded) && (() => {
+          {isExpanded && (() => {
             const links = parseLinks(editedDescription).filter((p) => p.type === 'link');
             if (links.length === 0) return null;
             return (
@@ -1208,7 +1231,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
               />
             ) : (
               <p 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${isDescriptionExpanded ? '' : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   captureDescriptionCaret(e);
@@ -1227,7 +1250,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             )}
           </div>
 
-          {(isExpanded || isDescriptionExpanded) && (() => {
+          {isExpanded && (() => {
             const links = parseLinks(editedDescription).filter((p) => p.type === 'link');
             if (links.length === 0) return null;
             return (

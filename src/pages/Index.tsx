@@ -3608,6 +3608,7 @@ https://www.skyscanner.com`,
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
+                  foldMotion={activeTab === 'all'}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>
@@ -3630,6 +3631,7 @@ https://www.skyscanner.com`,
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
+                  foldMotion={activeTab === 'todo'}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>
@@ -3652,6 +3654,7 @@ https://www.skyscanner.com`,
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
+                  foldMotion={activeTab === 'in-progress'}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>
@@ -3674,6 +3677,7 @@ https://www.skyscanner.com`,
                   getScopeLabel={scopeLabelFor}
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
+                  foldMotion={activeTab === 'completed'}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>

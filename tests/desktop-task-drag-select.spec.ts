@@ -122,6 +122,15 @@ const metaRow = (page: Page, title: string): Locator => card(page, title).locato
 const readText = (page: Page, title: string): Locator => card(page, title).locator('p.whitespace-pre-wrap:visible').first();
 const editor = (page: Page, title: string): Locator => card(page, title).locator('textarea:visible');
 
+/** Stage 3 (2026-12-02): a task now opens and closes with a ~0.3 s fold. Geometry read mid-fold is
+ * the clipped, still-growing card, so every case measures only after the fold has settled. */
+const foldSettled = async (page: Page) => {
+  await expect.poll(
+    () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-task-card]')].some((e) => e.style.height !== '')),
+    { timeout: 5000, message: 'the open/close fold settles' },
+  ).toBe(false);
+};
+
 /** One real click on the description text: opens the task into its read view. */
 const openTask = async (page: Page, title: string) => {
   // Proves the Compact density is live: in Full every task is always open and
@@ -130,6 +139,7 @@ const openTask = async (page: Page, title: string) => {
   const b = (await readText(page, title).boundingBox())!;
   await page.mouse.click(b.x + 240, b.y + 8);
   await expect(metaRow(page, title), 'one click on the text opens the task').toHaveCount(1);
+  await foldSettled(page);
 };
 
 /** A second real click on the (now full) text: switches to the inline editor. */
@@ -261,6 +271,7 @@ test.describe('desktop: a text-selection drag never closes an open task', () => 
     const spot = { x: cb.x + cb.width * 0.5, y: cb.y + cb.height - 3 };
     await page.mouse.click(spot.x, spot.y);
     await expect(metaRow(page, T_CLICK), 'a plain click opens the task').toHaveCount(1);
+    await foldSettled(page);
     const open = (await card(page, T_CLICK).boundingBox())!;
     await page.mouse.click(open.x + open.width * 0.5, open.y + open.height - 3);
     await expect(metaRow(page, T_CLICK), 'a second plain click closes the task').toHaveCount(0);
