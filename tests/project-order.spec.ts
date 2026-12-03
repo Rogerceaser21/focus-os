@@ -271,7 +271,9 @@ const pinnedOrder = (page: Page): Promise<string[]> =>
       const el = entry.matches('[data-testid^="pinned-row-"]')
         ? entry
         : entry.querySelector('[data-testid^="pinned-row-"], [data-testid^="select-project-"]');
-      return (el?.textContent ?? '').trim();
+      // A pinned sub shortcut now carries a second span ("in <parent>"); the row's own name is the first.
+      const name = el?.querySelector('span.truncate') ?? el;
+      return (name?.textContent ?? '').trim();
     });
   });
 

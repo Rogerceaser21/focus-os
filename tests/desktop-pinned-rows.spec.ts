@@ -145,10 +145,12 @@ test.describe('Pinned group: every pinned row shares one left edge', () => {
   let s: Session;
   const created: string[] = [];
   const stamp = Date.now().toString().slice(-6);
-  const ids = { a: '', a1: '', a2: '', b: '', c: '', c1: '' };
+  const ids = { a: '', a1: '', a2: '', b: '', c: '', c1: '', p: '', p1: '', lp: '', lp1: '' };
   const names = {
     a: `zz Pin A ${stamp}`, a1: `zz Pin A1 ${stamp}`, a2: `zz Pin A2 ${stamp}`,
     b: `zz Pin B ${stamp}`, c: `zz Pin C ${stamp}`, c1: `zz Pin C1 ${stamp}`,
+    p: `zz Pin Parent ${stamp}`, p1: `zz Pin PSub ${stamp}`,
+    lp: `zz Pin LongParent ${stamp} `.padEnd(60, 'P'), lp1: `zz Pin LongSub ${stamp} `.padEnd(60, 'S'),
   };
 
   test.beforeAll(async ({ request }) => {
@@ -169,18 +171,25 @@ test.describe('Pinned group: every pinned row shares one left edge', () => {
     await restPin(request, s, ids.a, new Date(t0).toISOString());
     await restPin(request, s, ids.c1, new Date(t0 + 1000).toISOString());
     await restPin(request, s, ids.b, new Date(t0 + 2000).toISOString());
+    // Pinned sub-projects whose parents are NOT pinned: the shortcut row names its parent.
+    ids.p = await mk(names.p, null, '#06b6d4');
+    ids.p1 = await mk(names.p1, ids.p, '#84cc16');
+    ids.lp = await mk(names.lp, null, '#f97316');
+    ids.lp1 = await mk(names.lp1, ids.lp, '#a855f7');
+    await restPin(request, s, ids.p1, new Date(t0 + 3000).toISOString());
+    await restPin(request, s, ids.lp1, new Date(t0 + 4000).toISOString());
   });
 
   test.afterAll(async ({ request }) => {
     const leaks: string[] = [];
     // Subs first, so no delete depends on a cascade.
-    for (const id of [ids.a1, ids.a2, ids.c1, ids.a, ids.b, ids.c]) {
+    for (const id of [ids.a1, ids.a2, ids.c1, ids.p1, ids.lp1, ids.a, ids.b, ids.c, ids.p, ids.lp]) {
       if (!id) continue;
       const l = await restDelete(request, s, id);
       if (l) leaks.push(l);
     }
     for (const id of created) {
-      if (![ids.a1, ids.a2, ids.c1, ids.a, ids.b, ids.c].includes(id)) {
+      if (![ids.a1, ids.a2, ids.c1, ids.p1, ids.lp1, ids.a, ids.b, ids.c, ids.p, ids.lp].includes(id)) {
         const l = await restDelete(request, s, id);
         if (l) leaks.push(l);
       }
@@ -216,6 +225,42 @@ test.describe('Pinned group: every pinned row shares one left edge', () => {
     expect(x.a2, `A's own sub A2 stays nested, further right than A (${x.a2} vs ${x.a})`).toBeGreaterThan(x.a + 8);
   };
 
+
+  /** (d) The pinned sub shortcut names its (unpinned) parent; same 40 px row and 65 px icon; long names never overflow. */
+  const checkParentCaption = async (page: Page, where: string) => {
+    await expect(pinnedRow(page, ids.p1, 'sub')).toBeVisible({ timeout: 20000 });
+    await expect(pinnedRow(page, ids.lp1, 'sub')).toBeVisible();
+    await settle(page);
+    const cap = (id: string) => pinnedList(page).locator(`[data-testid="pinned-row-parent-${id}"]`);
+    await expect(cap(ids.p1)).toHaveText(`in ${names.p}`);
+    await expect(cap(ids.c1)).toHaveText(`in ${names.c}`);
+    // no caption on a pinned top-level project, none on a sub shown under its own pinned parent
+    await expect(pinnedList(page).locator(`[data-testid="project-block-${ids.a}"] [data-testid^="pinned-row-parent-"]`)).toHaveCount(0);
+    await expect(pinnedList(page).locator(`[data-testid="project-block-${ids.b}"] [data-testid^="pinned-row-parent-"]`)).toHaveCount(0);
+    await expect(cap(ids.a1)).toHaveCount(0);
+    const refX = await iconX(pinnedRow(page, ids.b, 'block'));
+    for (const id of [ids.p1, ids.lp1]) {
+      const row = pinnedRow(page, id, 'sub');
+      const rb = (await row.boundingBox())!;
+      const fx = await iconX(row);
+      console.log(`[pinned-rows] ${where} ${id === ids.p1 ? 'short' : 'long'}: row h ${rb.height}, icon x ${fx} (B ${refX}), caption "${await cap(id).textContent()}"`);
+      expect(Math.abs(rb.height - 40), `${where}: row height ${rb.height}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(fx - 65), `${where}: folder icon x ${fx}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(fx - refX), `${where}: icon x matches pinned parent rows`).toBeLessThanOrEqual(1);
+      for (const child of await row.locator(':scope > *').all()) {
+        const cb = (await child.boundingBox())!;
+        expect(cb.x + cb.width, `${where}: child right edge ${cb.x + cb.width} inside row right edge ${rb.x + rb.width}`).toBeLessThanOrEqual(rb.x + rb.width + 0.5);
+        expect(cb.height, `${where}: child stays one line`).toBeLessThanOrEqual(40);
+      }
+    }
+    // the long caption and the long name are both cut with an ellipsis, not wrapped
+    const trunc = await pinnedRow(page, ids.lp1, 'sub').locator('span.truncate').evaluateAll((els) =>
+      els.map((e) => ({ cut: e.scrollWidth > e.clientWidth, lines: Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)) })));
+    console.log(`[pinned-rows] ${where} long spans: ${JSON.stringify(trunc)}`);
+    expect(trunc.length).toBe(2);
+    for (const t of trunc) { expect(t.cut, `${where}: long text is truncated`).toBe(true); expect(t.lines).toBe(1); }
+  };
+
   test.describe('desktop 1512x982', () => {
     test.beforeEach(async ({ page }) => {
       await signIn(page);
@@ -233,6 +278,10 @@ test.describe('Pinned group: every pinned row shares one left edge', () => {
         });
       }
       expectAligned(x);
+    });
+
+    test('(d) a pinned sub with an unpinned parent names the parent on its row', async ({ page }) => {
+      await checkParentCaption(page, 'desktop');
     });
 
     test('(b) the pinned sub shortcut is the same height as a pinned parent row and a real click selects it', async ({ page }) => {
@@ -281,6 +330,15 @@ test.describe('Pinned group: every pinned row shares one left edge', () => {
       expect(Math.abs(sb.height - bb.height), `phone: shortcut height ${sb.height} vs parent row ${bb.height}`).toBeLessThanOrEqual(1);
       expect(Math.abs(sb.x - bb.x), 'phone: shortcut button left edge = pinned parent button left edge').toBeLessThanOrEqual(1);
       expect(Math.abs(sb.x + sb.width - (bb.x + bb.width)), 'phone: shortcut button right edge = pinned parent button right edge').toBeLessThanOrEqual(1);
+    });
+
+    test('(e) the phone drawer names the parent on a pinned sub row', async ({ page }) => {
+      await signIn(page);
+      await page.goto(`${BASE}/app`);
+      await page.waitForTimeout(1500);
+      expect(page.viewportSize()?.width, 'this case runs at phone width').toBe(390);
+      await openDrawer(page);
+      await checkParentCaption(page, 'phone');
     });
   });
 });

@@ -2491,7 +2491,28 @@ export const ProjectSidebar = ({
                             }}
                           >
                             <Folder className="h-4 w-4 shrink-0" style={{ color: entry.project.color }} />
-                            <span className="truncate">{entry.project.name}</span>
+                            {(() => {
+                              // The parent's name rides on the row (Scene C of the approved
+                              // mock-up): read live from the projects the sidebar already holds,
+                              // so a rename shows at once. No parent found = no caption.
+                              const parentName = entry.project.parentProjectId
+                                ? projects.find((p) => p.id === entry.project.parentProjectId)?.name
+                                : undefined;
+                              return parentName ? (
+                                <>
+                                  <span className="truncate" style={{ flex: '0 0 auto', maxWidth: '68%' }}>{entry.project.name}</span>
+                                  <span
+                                    className="truncate text-xs text-muted-foreground font-normal"
+                                    style={{ flex: '0 1 auto', minWidth: 0, opacity: 0.85 }}
+                                    data-testid={`pinned-row-parent-${entry.project.id}`}
+                                  >
+                                    in {parentName}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="truncate">{entry.project.name}</span>
+                              );
+                            })()}
                           </Button>
                         </div>
                       ),
