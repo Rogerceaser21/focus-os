@@ -143,6 +143,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   const descriptionDisplayRef = useRef<HTMLParagraphElement>(null);
   const pendingTitleCaretRef = useRef<number | null>(null);
   const pendingDescriptionCaretRef = useRef<number | null>(null);
+  // A drag-selection made in the read view, carried into the edit box (see armReadViewSelection).
+  const pendingDescriptionSelectionRef = useRef<{ start: number; end: number; direction: 'forward' | 'backward' } | null>(null);
   const taskRef = useRef(task);
   useEffect(() => { taskRef.current = task; }, [task]);
 
@@ -241,13 +243,20 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
     const element = descriptionRef.current;
     const caret = pendingDescriptionCaretRef.current;
     const position = caret !== null ? Math.min(caret, element.value.length) : element.value.length;
+    const carried = pendingDescriptionSelectionRef.current;
 
     try {
       element.focus({ preventScroll: true });
-      element.setSelectionRange(position, position);
+      if (carried) {
+        const len = element.value.length;
+        element.setSelectionRange(Math.min(carried.start, len), Math.min(carried.end, len), carried.direction);
+      } else {
+        element.setSelectionRange(position, position);
+      }
     } catch {}
 
     pendingDescriptionCaretRef.current = null;
+    pendingDescriptionSelectionRef.current = null;
   }, [isEditingDescription]);
 
   const captureTitleCaret = (e: React.MouseEvent<HTMLElement>) => {
@@ -257,6 +266,81 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
 
   const captureDescriptionCaret = (e: React.MouseEvent<HTMLElement>) => {
     pendingDescriptionCaretRef.current = getCaretOffsetFromClick(e, e.currentTarget);
+  };
+
+  // Select-then-delete (Igor, 2026-12-03: "as soon as I let go of the mouse button, it doesn't work").
+  // The read view is a plain <p>: a drag there selects static text that no key can edit, and focus
+  // stays on the nearest focusable ancestor (the Radix tab panel), whose focus ring shows on the key
+  // press. So a mouse drag that ends with text selected inside the open task's read view switches to
+  // the edit box with the SAME characters selected, at the release, before any key. The release can
+  // land anywhere (card padding, below the text, outside the card), so the check is a one-shot window
+  // mouseup listener armed by any mouse press inside the open card (capture phase on the card root),
+  // so a drag that starts in the card's padding left of the text or below the last line counts too
+  // (skeptic round 2). A plain click (collapsed selection) and a link click change nothing; a press
+  // inside an input or textarea is left to the browser; touch never reaches it (mouse events only,
+  // phones use the Edit form).
+  const readViewUpListenerRef = useRef<(() => void) | null>(null);
+  const suppressReadViewClickRef = useRef(false);
+  useEffect(() => () => {
+    if (readViewUpListenerRef.current) window.removeEventListener('mouseup', readViewUpListenerRef.current, true);
+  }, []);
+  const armReadViewSelection = (e: React.MouseEvent<HTMLElement>) => {
+    if (readViewUpListenerRef.current) window.removeEventListener('mouseup', readViewUpListenerRef.current, true);
+    readViewUpListenerRef.current = null;
+    // Also armed while the edit box is open (skeptic round 3): a press in the card outside the textarea
+    // blurs it, the read view comes back mid-drag and the selection lands there, so it is carried back.
+    if (isMobile || e.button !== 0 || !isExpanded || foldClosing || !editedDescription) return;
+    const pressed = e.target as HTMLElement | null;
+    if (pressed?.closest?.('textarea, input, [contenteditable="true"]')) return;
+    const card = e.currentTarget;
+    const text = editedDescription;
+    const onUp = () => {
+      window.removeEventListener('mouseup', onUp, true);
+      if (readViewUpListenerRef.current === onUp) readViewUpListenerRef.current = null;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return;
+      // The visible read view of THIS card (the phone and desktop layouts both render one; one is hidden).
+      const p = Array.from(card.querySelectorAll<HTMLElement>('[data-description-read]'))
+        .find((el) => el.getClientRects().length > 0);
+      // The <p> must show exactly the description, so a DOM offset is a character offset.
+      if (!p || !p.isConnected || p.textContent !== text) return;
+      const whole = document.createRange();
+      whole.selectNodeContents(p);
+      // The <p> keeps the stored line ends (CRLF or a lone CR survive), but the edit box's value
+      // normalises every CRLF and CR to LF. Count offsets in that normalised text so the edit box
+      // selects exactly the highlighted characters.
+      const toBoxText = (s: string) => s.replace(/\r\n?/g, '\n');
+      const boxLength = toBoxText(text).length;
+      const offsetOf = (node: Node, offset: number) => {
+        const where = whole.comparePoint(node, offset);
+        if (where < 0) return 0;
+        if (where > 0) return boxLength;
+        const r = document.createRange();
+        r.setStart(p, 0);
+        r.setEnd(node, offset);
+        return toBoxText(r.toString()).length;
+      };
+      const a = offsetOf(sel.anchorNode, sel.anchorOffset);
+      const f = offsetOf(sel.focusNode, sel.focusOffset);
+      if (a === f) return; // the selection lies wholly outside this description
+      pendingDescriptionSelectionRef.current = { start: Math.min(a, f), end: Math.max(a, f), direction: f < a ? 'backward' : 'forward' };
+      // The click that may follow this release (on the <p> or on the card) must not treat it as a click.
+      suppressReadViewClickRef.current = true;
+      setTimeout(() => { suppressReadViewClickRef.current = false; }, 0);
+      setIsDescriptionExpanded(true);
+      setIsEditingDescription(true);
+    };
+    readViewUpListenerRef.current = onUp;
+    window.addEventListener('mouseup', onUp, true);
+  };
+  const handleReadViewMouseDown = (e: React.MouseEvent<HTMLParagraphElement>) => {
+    e.stopPropagation();
+    captureDescriptionCaret(e);
+  };
+  const handleReadViewClick = (e: React.MouseEvent<HTMLParagraphElement>) => {
+    e.stopPropagation();
+    if (suppressReadViewClickRef.current) { suppressReadViewClickRef.current = false; return; }
+    openDescriptionEditor();
   };
 
   const openTitleEditor = ({ expand = false, openTask = false } = {}) => {
@@ -314,6 +398,9 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   const handleCardClick = (e: React.MouseEvent) => {
     const press = cardPressRef.current;
     cardPressRef.current = null;
+    // A drag-selection just carried into the edit box (armReadViewSelection). Its click can target the
+    // card itself when the press began in the card padding, so the pressed-target guard below cannot see it.
+    if (suppressReadViewClickRef.current) { suppressReadViewClickRef.current = false; return; }
     if (e.detail > 0 && press && press.target !== e.target) {
       if (press.inEditor) return;
       if (!press.touch && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
@@ -549,6 +636,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
         data-image-drop-over={showImageDrop ? 'true' : undefined}
         className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
+        onMouseDownCapture={armReadViewSelection}
         onClick={handleCardClick}
         {...imageDropHandlers}
       >
@@ -721,6 +809,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
         data-image-drop-over={showImageDrop ? 'true' : undefined}
         className={`group w-full glass-card rounded-lg p-1.5 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
+        onMouseDownCapture={armReadViewSelection}
         onClick={isMobile && globalViewMode === 'compact' ? undefined : handleCardClick}
         {...imageDropHandlers}
       >
@@ -855,14 +944,9 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
               <p 
                 
                 className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  captureDescriptionCaret(e);
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openDescriptionEditor();
-                }}
+                data-description-read
+                onMouseDown={handleReadViewMouseDown}
+                onClick={handleReadViewClick}
               >
                 {editedDescription ? (
                   <LinkifiedText text={editedDescription} />
@@ -1232,14 +1316,9 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             ) : (
               <p 
                 className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  captureDescriptionCaret(e);
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openDescriptionEditor();
-                }}
+                data-description-read
+                onMouseDown={handleReadViewMouseDown}
+                onClick={handleReadViewClick}
               >
                 {editedDescription ? (
                   <LinkifiedText text={editedDescription} />
