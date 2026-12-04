@@ -3,7 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { Textarea, type TextareaProps } from '@/components/ui/textarea';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Play, Pause, Calendar, Clock, Image, Share2, CheckCircle2, Pencil, AlertTriangle, X, ExternalLink } from 'lucide-react';
 import { HandToAI } from '@/components/icons/HandToAI';
@@ -27,7 +27,7 @@ import { useTimerAlert } from '@/hooks/useTimerAlert';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import { useAuth } from '@/hooks/useAuth';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, forwardRef } from 'react';
 import { format } from 'date-fns';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { parseLinks } from '@/lib/utils';
@@ -73,6 +73,29 @@ const statusColors = {
   'in-progress': 'bg-primary/15 text-foreground border-primary/25',
   completed: 'bg-secondary text-foreground border-border',
 };
+
+// An inline edit box whose height CSS derives from its text (Igor, 2026-12-04: "it doesn't close, it
+// moves"). The old autosize set height 'auto' and read scrollHeight, at mount and on every key: the
+// box fell to one row for that read, a long open task lost hundreds of px, the browser cut the list's
+// scroll position, and the text the user was working on left the screen. Here an invisible copy of
+// the text sits in the same grid cell, so the cell (and the box stretched over it) is the text's
+// height in the very frame the box appears and after every key, and no script ever measures it.
+// `sizeClassName` must carry every class that sets the box's font, line height and padding, so the
+// copy wraps exactly like the box. The copy uses the box's own line ends (CRLF/CR become LF) plus one
+// trailing space, so a final empty line still counts. The open description read view ends with the
+// same space (`after:content-['_']`), so a description ending in a line break draws that empty line
+// in both, and opening the edit box does not grow the list (skeptic finding, 2026-12-04).
+const GrowTextarea = forwardRef<HTMLTextAreaElement, Omit<TextareaProps, 'value' | 'rows'> & { value: string; sizeClassName: string; wrapperClassName?: string }>(
+  ({ value, sizeClassName, wrapperClassName, className, ...props }, ref) => (
+    <div className={`grid ${wrapperClassName ?? ''}`}>
+      <div aria-hidden="true" className={`invisible col-start-1 row-start-1 whitespace-pre-wrap break-words pointer-events-none select-none ${sizeClassName}`}>
+        {value.replace(/\r\n?/g, '\n') + ' '}
+      </div>
+      <Textarea ref={ref} value={value} rows={1} className={`${className ?? ''} col-start-1 row-start-1 overflow-hidden`} {...props} />
+    </div>
+  ),
+);
+GrowTextarea.displayName = 'GrowTextarea';
 
 export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
@@ -189,37 +212,14 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   };
 
 
-  // Auto-expand title textarea (matches description behavior)
-  useEffect(() => {
-    if (isEditingTitle && titleRef.current && editedTitle.trim().length > 0) {
-      titleRef.current.style.height = 'auto';
-      titleRef.current.style.height = titleRef.current.scrollHeight + 'px';
-    }
-  }, [editedTitle, isEditingTitle]);
-
-  // Auto-expand description textarea (matches desktop behavior)
-  useEffect(() => {
-    if (isEditingDescription && descriptionRef.current && editedDescription.trim().length > 0) {
-      descriptionRef.current.style.height = 'auto';
-      descriptionRef.current.style.height = descriptionRef.current.scrollHeight + 'px';
-    }
-  }, [editedDescription, isEditingDescription]);
-
-  // Immediate height adjustment on mount (prevents layout shift)
+  // The edit boxes size themselves from their text (GrowTextarea): no script measures them, so the
+  // list never loses height while a box mounts or while the user types (2026-12-04).
   const handleTitleMount = (element: HTMLTextAreaElement | null) => {
-    if (element) {
-      titleRef.current = element;
-      element.style.height = 'auto';
-      element.style.height = element.scrollHeight + 'px';
-    }
+    if (element) titleRef.current = element;
   };
 
   const handleDescriptionMount = (element: HTMLTextAreaElement | null) => {
-    if (element) {
-      descriptionRef.current = element;
-      element.style.height = 'auto';
-      element.style.height = element.scrollHeight + 'px';
-    }
+    if (element) descriptionRef.current = element;
   };
 
   useLayoutEffect(() => {
@@ -648,14 +648,15 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             className="shrink-0"
           />
           {isEditingTitle ? (
-              <Textarea
-              ref={handleTitleMount}
-              value={editedTitle}
-              onChange={(e) => setEditedTitle(e.target.value)}
-              onBlur={handleTitleBlur}
-              onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
-              rows={1}
-              className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 flex-1 min-w-0 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
+              <GrowTextarea
+                ref={handleTitleMount}
+                value={editedTitle}
+                onChange={(e) => setEditedTitle(e.target.value)}
+                onBlur={handleTitleBlur}
+                onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
+                wrapperClassName="flex-1 min-w-0"
+                sizeClassName="font-semibold text-sm py-0.5 px-1.5"
+                className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
@@ -824,14 +825,15 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
               className="shrink-0"
             />
             {isEditingTitle ? (
-              <Textarea
+              <GrowTextarea
                 ref={handleTitleMount}
                 value={editedTitle}
                 onChange={(e) => setEditedTitle(e.target.value)}
                 onBlur={handleTitleBlur}
                 onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
-                rows={1}
-                className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 flex-1 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
+                wrapperClassName="flex-1 min-w-0"
+                sizeClassName="font-semibold text-sm py-0.5 px-1.5"
+                className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
@@ -931,19 +933,20 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
           {/* Line 2: Description */}
           <div className="flex items-center gap-2">
             {isEditingDescription ? (
-              <Textarea
+              <GrowTextarea
                 ref={handleDescriptionMount}
                 value={editedDescription}
                 onChange={(e) => setEditedDescription(e.target.value)}
                 onBlur={handleDescriptionBlur}
-                rows={1}
-                className="text-sm min-h-0 h-auto py-0.5 px-1.5 bg-transparent border-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none text-muted-foreground resize-none flex-1"
+                wrapperClassName="flex-1 min-w-0"
+                sizeClassName="text-sm py-0.5 px-1.5"
+                className="text-sm min-h-0 h-auto py-0.5 px-1.5 bg-transparent border-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none text-muted-foreground resize-none"
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
               <p 
                 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_']" : 'line-clamp-2'}`}
                 data-description-read
                 onMouseDown={handleReadViewMouseDown}
                 onClick={handleReadViewClick}
@@ -1196,14 +1199,15 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
               className="shrink-0"
             />
             {isEditingTitle ? (
-              <Textarea
+              <GrowTextarea
                 ref={handleTitleMount}
                 value={editedTitle}
                 onChange={(e) => setEditedTitle(e.target.value)}
                 onBlur={handleTitleBlur}
                 onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
-                rows={1}
-                className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 flex-1 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
+                wrapperClassName="flex-1 min-w-0"
+                sizeClassName="font-semibold text-sm py-0.5 px-1.5"
+                className="font-semibold text-sm min-h-0 h-auto py-0.5 px-1.5 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none border-none bg-transparent resize-none"
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
@@ -1304,18 +1308,19 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
           {/* Line 2: Description */}
           <div className="flex items-center gap-2">
             {isEditingDescription ? (
-              <Textarea
+              <GrowTextarea
                 ref={handleDescriptionMount}
                 value={editedDescription}
                 onChange={(e) => setEditedDescription(e.target.value)}
                 onBlur={handleDescriptionBlur}
-                rows={1}
-                className="text-sm min-h-0 h-auto py-0.5 px-1.5 bg-transparent border-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none text-muted-foreground resize-none flex-1"
+                wrapperClassName="flex-1 min-w-0"
+                sizeClassName="text-sm py-0.5 px-1.5"
+                className="text-sm min-h-0 h-auto py-0.5 px-1.5 bg-transparent border-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-none text-muted-foreground resize-none"
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
               <p 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? '' : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_']" : 'line-clamp-2'}`}
                 data-description-read
                 onMouseDown={handleReadViewMouseDown}
                 onClick={handleReadViewClick}
