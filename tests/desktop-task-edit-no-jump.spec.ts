@@ -253,3 +253,107 @@ test.describe('desktop: the edit box of a long open task never moves the text', 
     await page.waitForTimeout(300);
   });
 });
+
+// A long link in an open task (2026-12-04, after 7f00269): the read view drew links with
+// `break-all`, filling each line to the edge, while the edit box breaks a link after a slash, hyphen or
+// question mark. A 220-character Google Docs link took 2 lines in the read view and 3 in the edit box,
+// so every line under it moved down 20 px when the read view turned into the edit box. And a link with
+// no break point at all (400 characters) stretched the edit box's grid track, so the edit box ran off
+// the card sideways (card scrollWidth 2730 against 989). Both are checked here with a real click on a
+// line BELOW the links, sampled on every frame.
+test.describe('desktop: a long link in an open task wraps the same in the read view and the edit box', () => {
+  test.use({ viewport: { width: 1335, height: 790 } });
+  let s: Session;
+  let projectId = '';
+  let taskId = '';
+  const stamp = Date.now().toString().slice(-6);
+  const TITLE = `zz LinkWrap ${stamp}`;
+  const GDOC = 'https://docs.google.com/document/d/16GHS9HJdVZGleuP29plE5HglbOrEXes86VGWsBgoRUedit/edit?usp=drive-dynamite&ts=6b05370f&tab=t.0&heading=h.abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-long-tail-0123456789';
+  const NOHYPHEN = 'https://example.com/' + 'abcdefghij'.repeat(38);
+  const MARK = 'zzmark line below';
+  const LINK_DESCRIPTION = ['1. Dashboard', 'Link: ' + GDOC + ' and more', 'Raw ' + NOHYPHEN + ' tail', 'line 1 sadf', MARK].join('\n');
+
+  test.beforeAll(async ({ request }) => {
+    s = await restSignIn(request);
+    projectId = await restInsert(request, s, 'focusos_projects', { name: `zz LinkWrap ${stamp}`, color: '#8b5cf6', user_id: s.userId });
+    taskId = await restInsert(request, s, 'focusos_tasks', { user_id: s.userId, project_id: projectId, title: TITLE, description: LINK_DESCRIPTION, status: 'todo', priority: 'urgent' });
+  });
+
+  test.afterAll(async ({ request }) => {
+    const leaks: string[] = [];
+    if (taskId) { const l = await restDelete(request, s, 'focusos_tasks', taskId); if (l) leaks.push(l); }
+    if (projectId) { const l = await restDelete(request, s, 'focusos_projects', projectId); if (l) leaks.push(l); }
+    expect(leaks, 'every row this run created must be deleted').toEqual([]);
+    expect(await restCount(request, s, 'focusos_projects'), 'demo baseline projects').toBe(BASELINE_PROJECTS);
+    expect(await restCount(request, s, 'focusos_tasks'), 'demo baseline tasks').toBe(BASELINE_TASKS);
+  });
+
+  test('a click on a line below the links: same height, the line stays put, nothing sticks out sideways', async ({ page, request }) => {
+    await resetDescription(request, s, taskId, LINK_DESCRIPTION);
+    await signIn(page);
+    await page.goto(`${BASE}/app?view=${projectId}`);
+    await expect(card(page, TITLE)).toBeVisible({ timeout: 30000 });
+    await page.waitForTimeout(900);
+    const compact = page.locator('.lg-density button', { hasText: 'Compact' }).first();
+    if (await compact.isVisible()) await compact.click();
+    await page.waitForTimeout(300);
+    const read = card(page, TITLE).locator('[data-description-read]:visible').first();
+    await read.scrollIntoViewIfNeeded();
+    const pb = (await read.boundingBox())!;
+    await page.mouse.click(pb.x + 30, pb.y + 8); // "1. Dashboard": plain text, not a link
+    await foldSettled(page);
+    await page.waitForTimeout(300);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName), { message: 'the first click only opens the task' }).not.toBe('TEXTAREA');
+
+    // Where the marker line sits: the first character's box, in the read view or in the edit box's
+    // sizing copy (an invisible copy of the text in the same grid cell that wraps exactly like the box).
+    const geo = await read.evaluate((el, mark) => {
+      const markTop = (host: Element) => {
+        const w = document.createTreeWalker(host, NodeFilter.SHOW_TEXT); let n: Node | null; let off = 0;
+        const at = (host.textContent ?? '').indexOf(mark);
+        while ((n = w.nextNode())) { const t = n as Text; if (at >= off && at < off + t.data.length) { const r = document.createRange(); r.setStart(t, at - off); r.setEnd(t, at - off + 1); return r.getClientRects()[0] ?? null; } off += t.data.length; }
+        return null;
+      };
+      const c = el.closest('[data-task-card]')!;
+      const w = window as unknown as { __mf: { t: number; top: number | null; kind: string }[]; __mstop: boolean };
+      w.__mf = []; w.__mstop = false; const t0 = performance.now();
+      const tick = () => {
+        const ta = [...c.querySelectorAll('textarea')].find((x) => x.getClientRects().length && x.value.includes(mark));
+        const p = [...c.querySelectorAll('[data-description-read]')].find((x) => x.getClientRects().length);
+        const host = ta ? ta.parentElement!.querySelector('div[aria-hidden="true"]') : p;
+        const r = host ? markTop(host) : null;
+        w.__mf.push({ t: performance.now() - t0, top: r ? r.top : null, kind: ta ? 'edit' : p ? 'read' : 'none' });
+        if (!w.__mstop) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      const m = markTop(el)!;
+      return { x: m.left + 20, y: m.top + m.height / 2, readH: el.getBoundingClientRect().height, cardSW: c.scrollWidth, cardCW: c.clientWidth };
+    }, MARK);
+    expect(geo.cardSW, 'the open read view stays inside the card').toBeLessThanOrEqual(geo.cardCW);
+    await page.waitForTimeout(150);
+    const tDown = await page.evaluate(() => (window as unknown as { __mf: { t: number }[] }).__mf.at(-1)?.t ?? 0);
+    await page.mouse.click(geo.x, geo.y);
+    await page.waitForTimeout(900);
+    const frames = await page.evaluate(() => { const w = window as unknown as { __mf: { t: number; top: number | null; kind: string }[]; __mstop: boolean }; w.__mstop = true; return w.__mf; });
+    const before = frames.filter((f) => f.t <= tDown).at(-1)!;
+    const after = frames.filter((f) => f.t > tDown && f.top !== null);
+    expect(after.some((f) => f.kind === 'edit'), 'the read view turned into the edit box').toBe(true);
+    const moved = Math.max(...after.map((f) => Math.abs((f.top as number) - (before.top as number))));
+    expect(moved, 'the clicked line moves 2 px or less on every frame of the swap').toBeLessThanOrEqual(2);
+    const edit = await page.evaluate((mark) => {
+      const t = document.activeElement as HTMLTextAreaElement; if (t?.tagName !== 'TEXTAREA') return null;
+      const c = t.closest('[data-task-card]')!;
+      return { h: t.getBoundingClientRect().height, sw: t.scrollWidth, cw: t.clientWidth, cardSW: c.scrollWidth, cardCW: c.clientWidth, caret: t.selectionStart, markAt: t.value.indexOf(mark) };
+    }, MARK);
+    expect(edit, 'the click opened the edit box').not.toBeNull();
+    expect(Math.abs(edit!.h - geo.readH), 'the edit box is the read view\'s height').toBeLessThanOrEqual(1);
+    expect(edit!.sw, 'the edit box does not run off sideways').toBeLessThanOrEqual(edit!.cw);
+    expect(edit!.cardSW, 'the card does not scroll sideways with the edit box open').toBeLessThanOrEqual(edit!.cardCW);
+    expect(edit!.caret, 'the caret lands on the clicked line').toBeGreaterThanOrEqual(edit!.markAt);
+    expect(edit!.caret).toBeLessThanOrEqual(edit!.markAt + MARK.length);
+    await page.keyboard.press('Escape');
+    await page.mouse.click(5, 300);
+    await page.waitForTimeout(500);
+    expect(await readDescription(request, s, taskId), 'nothing was written').toBe(LINK_DESCRIPTION);
+  });
+});

@@ -85,9 +85,13 @@ const statusColors = {
 // trailing space, so a final empty line still counts. The open description read view ends with the
 // same space (`after:content-['_']`), so a description ending in a line break draws that empty line
 // in both, and opening the edit box does not grow the list (skeptic finding, 2026-12-04).
+// The one column is `minmax(0,1fr)`: an auto column grew to the copy's widest unbreakable word (a
+// 400-character link), so the box ran off the card sideways. And the open read view drops the links'
+// `break-all` (`[&_a]:[word-break:normal]`): a link then breaks after a slash, hyphen or question mark
+// like it does in the box, where a filled-to-the-edge link took one line fewer (2026-12-04).
 const GrowTextarea = forwardRef<HTMLTextAreaElement, Omit<TextareaProps, 'value' | 'rows'> & { value: string; sizeClassName: string; wrapperClassName?: string }>(
   ({ value, sizeClassName, wrapperClassName, className, ...props }, ref) => (
-    <div className={`grid ${wrapperClassName ?? ''}`}>
+    <div className={`grid grid-cols-[minmax(0,1fr)] ${wrapperClassName ?? ''}`}>
       <div aria-hidden="true" className={`invisible col-start-1 row-start-1 whitespace-pre-wrap break-words pointer-events-none select-none ${sizeClassName}`}>
         {value.replace(/\r\n?/g, '\n') + ' '}
       </div>
@@ -946,7 +950,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
             ) : (
               <p 
                 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_']" : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_'] [&_a]:[word-break:normal]" : 'line-clamp-2'}`}
                 data-description-read
                 onMouseDown={handleReadViewMouseDown}
                 onClick={handleReadViewClick}
@@ -1320,7 +1324,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
               />
             ) : (
               <p 
-                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_']" : 'line-clamp-2'}`}
+                className={`text-sm text-muted-foreground cursor-text rounded px-1.5 py-0.5 transition-colors flex-1 whitespace-pre-wrap min-w-0 break-words [overflow-wrap:anywhere] ${descriptionOpen ? "after:content-['_'] [&_a]:[word-break:normal]" : 'line-clamp-2'}`}
                 data-description-read
                 onMouseDown={handleReadViewMouseDown}
                 onClick={handleReadViewClick}
