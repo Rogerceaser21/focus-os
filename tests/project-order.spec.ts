@@ -23,7 +23,7 @@
 //   (2) the same gesture inside a parent reorders its sub-projects only;
 //   (3) Pin floats a project into the Pinned group above "My Projects", and
 //       unpinning drops it straight back into its manual slot;
-//   (4) the sixth pin is refused with the cap toast and writes NOTHING;
+//   (4) the ninth pin is refused with the cap toast and writes NOTHING;
 //   (5) a pinned SUB shows up in the Pinned group and still renders under its
 //       parent in the tree;
 //   (6) the "Move to..." sheet offers exactly the order the drawer renders;
@@ -591,7 +591,7 @@ test.describe('projects: manual order and pinning (hermetic)', () => {
     expect(rows.find((r) => r.id === pid(2))!.pinned_at).toBeNull();
   });
 
-  test('the sixth pin is refused with the cap toast and writes nothing', async ({ page, context }) => {
+  test('the ninth pin is refused with the cap toast and writes nothing', async ({ page, context }) => {
     test.setTimeout(120_000);
     const pinnedAt = (n: number) => new Date(Date.UTC(2026, 1, n)).toISOString();
     const rows = [
@@ -600,38 +600,41 @@ test.describe('projects: manual order and pinning (hermetic)', () => {
       projectRow(3, { pinned_at: pinnedAt(3) }),
       projectRow(4, { pinned_at: pinnedAt(4) }),
       projectRow(5, { name: 'Order P5', pinned_at: pinnedAt(5) }),
-      projectRow(6, { name: 'Order P6' }),
+      projectRow(6, { name: 'Order P6', pinned_at: pinnedAt(6) }),
+      projectRow(7, { name: 'Order P7', pinned_at: pinnedAt(7) }),
+      projectRow(8, { name: 'Order P8', pinned_at: pinnedAt(8) }),
+      projectRow(9, { name: 'Order P9' }),
     ];
     const writes: Write[] = [];
     await installIntercepts(context, rows, writes);
     await seedSession(page);
     await openApp(page);
 
-    // Five pinned, in the order they were pinned; the sixth is all that is left.
+    // Eight pinned, in the order they were pinned; the ninth is all that is left.
     await expect
       .poll(() => pinnedOrder(page), { timeout: 10000 })
-      .toEqual(['Order P1', 'Order P2', 'Order P3', 'Order P4', 'Order P5']);
-    expect(await myProjectsOrder(page)).toEqual(['Order P6']);
+      .toEqual(['Order P1', 'Order P2', 'Order P3', 'Order P4', 'Order P5', 'Order P6', 'Order P7', 'Order P8']);
+    expect(await myProjectsOrder(page)).toEqual(['Order P9']);
 
-    await selectProject(page, pid(6), 'Order P6');
+    await selectProject(page, pid(9), 'Order P9');
     await clickPin(page);
 
-    await expect(page.getByText('You can pin up to 5 projects')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('8 projects are pinned already. Unpin one to pin another.')).toBeVisible({ timeout: 10000 });
     expect(projectPatches(writes)).toHaveLength(0);
-    expect(rows.find((r) => r.id === pid(6))!.pinned_at).toBeNull();
-    expect(await pinnedOrder(page)).toHaveLength(5);
+    expect(rows.find((r) => r.id === pid(9))!.pinned_at).toBeNull();
+    expect(await pinnedOrder(page)).toHaveLength(8);
   });
 
   // O11: the cap above is enforced before a WRITE (the click that would add a
-  // 6th pin), but a row can still arrive already breached — the MCP
+  // 9th pin), but a row can still arrive already breached — the MCP
   // archive_project cascade used to leave pinned_at set on an archived row, so
-  // pinning a 6th while it sat archived, then restoring it, landed 6 pinned
-  // rows in the database at once. This seeds that breached STATE directly
-  // (six rows, all pinned_at already set — the harness has no cheaper way to
-  // land the app on an already-broken state than starting the GET there) and
-  // proves the render-side clamp (splitPinnedTree in src/lib/projectTree.ts)
+  // pinning past the cap while it sat archived, then restoring it, landed 9
+  // pinned rows in the database at once. This seeds that breached STATE
+  // directly (nine rows, all pinned_at already set — the harness has no cheaper
+  // way to land the app on an already-broken state than starting the GET there)
+  // and proves the render-side clamp (splitPinnedTree in src/lib/projectTree.ts)
   // never shows more than PIN_LIMIT, whatever the data says.
-  test('six already-pinned rows (a breached cap) still render as exactly 5 pinned, never "Pinned (6)"', async ({
+  test('nine already-pinned rows (a breached cap) still render as exactly 8 pinned, never "Pinned (9)"', async ({
     page,
     context,
   }) => {
@@ -643,32 +646,37 @@ test.describe('projects: manual order and pinning (hermetic)', () => {
       projectRow(3, { pinned_at: pinnedAt(3) }),
       projectRow(4, { pinned_at: pinnedAt(4) }),
       projectRow(5, { name: 'Order P5', pinned_at: pinnedAt(5) }),
-      // The 6th pin — as if archive_project had left pinned_at set on an
-      // archived row and a later restore brought it back still pinned.
       projectRow(6, { name: 'Order P6', pinned_at: pinnedAt(6) }),
+      projectRow(7, { name: 'Order P7', pinned_at: pinnedAt(7) }),
+      projectRow(8, { name: 'Order P8', pinned_at: pinnedAt(8) }),
+      // The 9th pin — as if archive_project had left pinned_at set on an
+      // archived row and a later restore brought it back still pinned.
+      projectRow(9, { name: 'Order P9', pinned_at: pinnedAt(9) }),
     ];
     const writes: Write[] = [];
     await installIntercepts(context, rows, writes);
     await seedSession(page);
     await openApp(page);
 
-    // Exactly 5, the 5 OLDEST pins (P6 is the newest pinned_at, so it is the
+    // Exactly 8, the 8 OLDEST pins (P9 is the newest pinned_at, so it is the
     // one clamped out) — the heading (Pinned ({pinnedEntries.length})) renders
-    // off this SAME array, so proving the array's length is 5 proves the
-    // heading never reads "Pinned (6)".
+    // off this SAME array, so proving the array's length is 8 proves the
+    // heading never reads "Pinned (9)".
     await expect
       .poll(() => pinnedOrder(page), { timeout: 10000 })
-      .toEqual(['Order P1', 'Order P2', 'Order P3', 'Order P4', 'Order P5']);
-    expect(await pinnedOrder(page)).toHaveLength(5);
+      .toEqual(['Order P1', 'Order P2', 'Order P3', 'Order P4', 'Order P5', 'Order P6', 'Order P7', 'Order P8']);
+    expect(await pinnedOrder(page)).toHaveLength(8);
+    await expect(page.getByText('Pinned (8)')).toBeVisible();
+    await expect(page.getByText('Pinned (9)')).toHaveCount(0);
 
-    // The clamped-out 6th falls back to "My Projects" as if it had never been
+    // The clamped-out 9th falls back to "My Projects" as if it had never been
     // pinned — not dropped, not stuck in limbo.
-    expect(await myProjectsOrder(page)).toEqual(['Order P6']);
+    expect(await myProjectsOrder(page)).toEqual(['Order P9']);
 
     // Nothing was written: this is a pure render-time clamp, not a "fix" that
     // silently rewrites pinned_at out from under the account.
     expect(projectPatches(writes)).toHaveLength(0);
-    expect(rows.find((r) => r.id === pid(6))!.pinned_at).toBe(pinnedAt(6));
+    expect(rows.find((r) => r.id === pid(9))!.pinned_at).toBe(pinnedAt(9));
   });
 
   // O11 skeptic regression: a pinned SUB under a pinned PARENT must render as

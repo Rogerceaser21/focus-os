@@ -2401,7 +2401,7 @@ https://www.skyscanner.com`,
         .from('focusos_projects')
         // The pin goes with it (O8): an archived project leaves the drawer's
         // active list entirely, so leaving it pinned would hold a slot of the
-        // 5-pin cap that nothing on screen can show or release.
+        // pin cap (PIN_LIMIT) that nothing on screen can show or release.
         .update({ archived_at: archivedAt, pinned_at: null })
         .or(`id.eq.${targetId},parent_project_id.eq.${targetId}`);
 
@@ -2546,7 +2546,9 @@ https://www.skyscanner.com`,
     // which is exactly what the drawer renders in its Pinned group. Refused
     // BEFORE any database write, so nothing is half-applied.
     if (nextPinnedAt && countPinned(projects) >= PIN_LIMIT) {
-      toast.error(PIN_LIMIT_MESSAGE);
+      // Igor never saw the old corner toast (2026-12-04): show it at the top on
+      // desktop (phones already put every toast top-center) and keep it 6 s.
+      toast.error(PIN_LIMIT_MESSAGE, { duration: 6000, ...(isMobile ? {} : { position: 'top-center' as const }) });
       return;
     }
 
@@ -3394,7 +3396,7 @@ https://www.skyscanner.com`,
                     </button>
                   )}
                   {/* Pin (O8): the same lg-onebar-row every other action in
-                      this sheet uses. The 5-pin cap refuses the sixth with a
+                      this sheet uses. The pin cap (PIN_LIMIT) refuses the next pin with a
                       toast; nothing about this row changes while it is at the cap
                       (the refusal has to be readable, not silent). */}
                   {!onebarProject?.archivedAt && (

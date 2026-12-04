@@ -472,4 +472,171 @@ test.describe('desktop project bar: Pin is always reachable', () => {
     }
     console.log('[desktop-pin] resize walk clean');
   });
+
+  // PIN LIMIT 8 (2026-12-04): Igor could not pin his sixth project (the old cap
+  // was 5 and its toast sat in the far bottom-right corner). Eight pins, one
+  // after another, through the REAL Pin button in the project bar.
+  test('(h) eight projects can be pinned one after another through the Pin button', async ({ page, context }) => {
+    test.setTimeout(120_000);
+    const rows = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => projectRow(n, { name: `Pin P${n}` }));
+    const writes: Write[] = [];
+    await installIntercepts(context, rows, writes);
+    await seedSession(page);
+    await page.setViewportSize({ width: 1512, height: 982 });
+    await openApp(page);
+    for (let n = 1; n <= 8; n += 1) {
+      await selectProject(page, pid(n));
+      const full = page.locator('[data-testid="desktop-pin"]');
+      if (await full.isVisible().catch(() => false)) {
+        await full.click();
+      } else {
+        const trigger = page.locator('[data-testid="desktop-more"]');
+        const item = page.locator('[data-testid="desktop-more-pin"]');
+        await expect(trigger).toBeVisible({ timeout: 10000 });
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          await trigger.click();
+          if (await item.isVisible({ timeout: 2000 }).catch(() => false)) { await item.click(); break; }
+          await page.keyboard.press('Escape').catch(() => undefined);
+          await page.waitForTimeout(250);
+        }
+      }
+      await expect
+        .poll(() => rows.filter((r) => r.pinned_at).length, { timeout: 10000, message: `pin number ${n} must be written` })
+        .toBe(n);
+      await expect(page.locator('[data-testid="pinned-projects-list"] > *')).toHaveCount(n, { timeout: 10000 });
+    }
+    await expect(page.getByText('Pinned (8)')).toBeVisible();
+  });
+
+  // PIN LIMIT 8: the refusal toast must be NOTICEABLE (2026-12-04). Igor pressed
+  // Pin twice and never saw the old one (bottom-right corner, 3.9 s).
+  const NINTH_MESSAGE = '8 projects are pinned already. Unpin one to pin another.';
+  const eightPinnedPlusOne = (): ProjectRow[] => [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
+      projectRow(n, { name: `Pin P${n}`, pinned_at: new Date(Date.UTC(2026, 1, n)).toISOString() })),
+    projectRow(9, { name: 'Pin P9' }),
+  ];
+
+  /** Samples the refusal toast every 100 ms: first box seen, visible time, last box. */
+  const sampleToast = async (page: Page) => {
+    const sel = '[data-sonner-toast]';
+    const deadline = Date.now() + 15000;
+    let firstSeen = 0;
+    let lastSeen = 0;
+    let firstBox: { x: number; y: number; width: number; height: number } | null = null; // the box once the slide-in has finished (1 s after first seen)
+    let text = '';
+    while (Date.now() < deadline) {
+      const box = await page.evaluate((q) => {
+        const el = document.querySelector(q);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height, text: (el.textContent || '').trim() };
+      }, sel);
+      const now = Date.now();
+      if (box && box.height > 0) {
+        if (!firstSeen) { firstSeen = now; text = box.text; }
+        if (now - firstSeen >= 1000 && !firstBox) firstBox = box;
+        lastSeen = now;
+      } else if (firstSeen && now - lastSeen > 700) {
+        break;
+      }
+      await page.waitForTimeout(100);
+    }
+    return { firstBox, text, visibleMs: lastSeen - firstSeen };
+  };
+
+  test('(i) the ninth pin is refused: exact words, written nothing, shown at the top for 6 s', async ({ page, context }) => {
+    test.setTimeout(120_000);
+    const rows = eightPinnedPlusOne();
+    const writes: Write[] = [];
+    await installIntercepts(context, rows, writes);
+    await seedSession(page);
+    await page.setViewportSize({ width: 1335, height: 790 });
+    await openApp(page);
+    await selectProject(page, pid(9));
+    const full = page.locator('[data-testid="desktop-pin"]');
+    if (await full.isVisible().catch(() => false)) {
+      await full.click();
+    } else {
+      await page.locator('[data-testid="desktop-more"]').click();
+      await page.locator('[data-testid="desktop-more-pin"]').click();
+    }
+    await page.mouse.move(5, 400);
+    const t = await sampleToast(page);
+    console.log(`[pin8] desktop toast: ${JSON.stringify(t)}`);
+    expect(t.text).toContain(NINTH_MESSAGE);
+    expect(t.firstBox!.y, 'top edge in the top third of the window').toBeLessThan(790 / 3);
+    const centre = t.firstBox!.x + t.firstBox!.width / 2;
+    expect(Math.abs(centre - 1335 / 2), 'horizontally centred within 40 px').toBeLessThanOrEqual(40);
+    expect(t.visibleMs, 'visible for at least 6 s').toBeGreaterThanOrEqual(6000);
+    expect(rows.find((r) => r.id === pid(9))!.pinned_at).toBeNull();
+    expect(writes.filter((w) => w.method !== 'GET' && w.url.includes('focusos_projects'))).toHaveLength(0);
+  });
+
+  test('(j) phone width 390: the one-bar Pin Project row shows the same refusal', async ({ page, context }) => {
+    test.setTimeout(120_000);
+    const rows = eightPinnedPlusOne();
+    const writes: Write[] = [];
+    await installIntercepts(context, rows, writes);
+    await seedSession(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${BASE}/app`);
+    await page.locator('[data-testid="my-projects-list"]').waitFor({ state: 'attached', timeout: 20000 });
+    await openDrawer(page);
+    await settleDrawer(page);
+    await row(page, pid(9)).click();
+    await page.locator('[data-testid="onebar-title"]').click();
+    await page.locator('[data-testid="onebar-pin"]').click();
+    await page.mouse.move(5, 800);
+    const t = await sampleToast(page);
+    console.log(`[pin8] phone toast: ${JSON.stringify(t)}`);
+    expect(t.text).toContain(NINTH_MESSAGE);
+    expect(t.firstBox!.y, 'phone toast sits at the top').toBeLessThan(844 / 3);
+    expect(rows.find((r) => r.id === pid(9))!.pinned_at).toBeNull();
+    expect(writes.filter((w) => w.method !== 'GET' && w.url.includes('focusos_projects'))).toHaveLength(0);
+  });
+
+  // PIN LIMIT 8, layout: eight pinned rows must keep the shared row shape and
+  // leave "My Projects" reachable by scrolling the drawer.
+  const layoutRows = (): ProjectRow[] => [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
+      projectRow(n, { name: `Pin P${n}`, pinned_at: new Date(Date.UTC(2026, 1, n)).toISOString() })),
+    projectRow(9, { name: 'Pin P9' }),
+    projectRow(9, { id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1', name: 'Pin Q1', sort_order: 9 }),
+    projectRow(9, { id: 'aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaa2', name: 'Pin Q2', sort_order: 10 }),
+    projectRow(9, { id: 'aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaa3', name: 'Pin Q3', sort_order: 11 }),
+  ];
+  const shotBase = process.env.PIN8_SHOT_DIR ?? 'test-results';
+
+  for (const [label, vw, vh] of [['desktop', 1335, 790], ['phone', 390, 844]] as const) {
+    test(`(k) eight pinned rows @${label} ${vw}x${vh}: 40 px rows, one icon edge, My Projects reachable`, async ({ page, context }) => {
+      test.setTimeout(120_000);
+      await installIntercepts(context, layoutRows(), []);
+      await seedSession(page);
+      await page.setViewportSize({ width: vw, height: vh });
+      await page.goto(`${BASE}/app`);
+      await page.locator('[data-testid="my-projects-list"]').waitFor({ state: 'attached', timeout: 20000 });
+      await openDrawer(page);
+      await settleDrawer(page);
+      await expect(page.getByText('Pinned (8)')).toBeVisible();
+      const m = await page.evaluate(() => {
+        const list = document.querySelector('[data-testid="pinned-projects-list"]')!;
+        return Array.from(list.children).map((c) => {
+          const btn = c.querySelector('[data-testid^="select-project-"]') as HTMLElement;
+          const ic = btn.querySelector('svg')!.getBoundingClientRect();
+          return { h: Math.round(btn.getBoundingClientRect().height * 10) / 10, x: Math.round(ic.x * 10) / 10 };
+        });
+      });
+      console.log(`[pin8] ${label} pinned rows: ${JSON.stringify(m)}`);
+      expect(m).toHaveLength(8);
+      for (const r of m) expect(r.h).toBe(40);
+      expect(new Set(m.map((r) => r.x)).size, 'one shared icon x').toBe(1);
+      await page.screenshot({ path: `${shotBase}/pin8-${label}-top.png` });
+      const last = page.locator('[data-testid="select-project-aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaa3"]');
+      await last.scrollIntoViewIfNeeded();
+      const lb = (await last.boundingBox())!;
+      expect(lb.y >= 0 && lb.y + lb.height <= vh, `last My Projects row on screen after scrolling (y ${lb.y})`).toBe(true);
+      await page.screenshot({ path: `${shotBase}/pin8-${label}-scrolled.png` });
+    });
+  }
 });

@@ -135,10 +135,10 @@ export function projectMoveRefusal(
 // derives the SAME order during render instead of correcting it after paint.
 
 /** Hard cap on pinned rows, top-level projects and sub-projects combined. */
-export const PIN_LIMIT = 5;
+export const PIN_LIMIT = 8;
 
 /** The one refusal the cap speaks with, so every surface says the same thing. */
-export const PIN_LIMIT_MESSAGE = `You can pin up to ${PIN_LIMIT} projects`;
+export const PIN_LIMIT_MESSAGE = `${PIN_LIMIT} projects are pinned already. Unpin one to pin another.`;
 
 /**
  * A row that has never been dragged sorts AFTER every hand-ordered sibling, and
@@ -201,10 +201,10 @@ const entryProject = (e: PinnedEntry): Project => (e.kind === 'block' ? e.node.p
  * parent's tree.
  *
  * DEFENCE IN DEPTH (O11): the cap is normally enforced before a write ever
- * happens (Index's pin handler refuses a 6th pin), but a row can still arrive
+ * happens (Index's pin handler refuses a pin past the cap), but a row can still arrive
  * here already over the cap — e.g. the MCP archive_project cascade used to
  * leave pinned_at set on an archived row, and restoring it later then let a
- * 6th pin back onto the board. Whatever the cause, this function must never
+ * pin past the cap back onto the board. Whatever the cause, this function must never
  * RENDER more than PIN_LIMIT pinned rows: past the cap, keep the PIN_LIMIT
  * OLDEST pins (ties broken by id, so every surface agrees byte for byte) and
  * fall the rest back to unpinned, exactly as if they had never been pinned.
