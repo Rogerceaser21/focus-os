@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import {
@@ -1918,6 +1918,164 @@ export const ProjectSidebar = ({
     const close = vx < -0.5 || (d.shift < -DRAWER_W * 0.35 && vx < 0.05);
     endDrag(panel, close);
   };
+
+  // EDGE SWIPE TO OPEN (Igor, 2026-12-05: "swipe from the left for the projects"). The mirror of the
+  // grab-and-throw above: on a phone (below 768 px, touch only, drawer closed) a finger that lands in
+  // the left EDGE_ZONE px of the screen and moves right pulls the panel out with its right edge under
+  // the finger, moving 1:1; let go past 35
+  // percent of its width (not moving back) or flick right faster than 0.5 px/ms and it opens through
+  // the same setOpenMobile the Projects button uses; anything else slides it shut.
+  //
+  // Read with document-level TOUCH events, covering nothing: no strip is laid over the page, so taps,
+  // long presses and scrolls that start at the edge reach the page exactly as before. Pointer events
+  // cannot carry this gesture: the page under the edge is touch-action:auto, so the browser sends
+  // pointercancel on the first move and takes the pan (measured, step1-event-arbitration.log). A
+  // non-passive touchmove that calls preventDefault on the moves of a rightward drag keeps the
+  // browser from panning; a mostly vertical move is dropped untouched, so scrolling stays native.
+  // Nothing is created or destroyed while the finger is down: the panel layer already exists
+  // (white-flash law), the drag writes its transform and data-dragging only, and the release hands the
+  // final move to the data-state transition exactly as endDrag does.
+  const EDGE_ZONE = 20;
+  // Latest committed values for the native listeners below. Written in an effect, never during
+  // render (render-phase law: a discarded router transition must not leave a ref ahead of state).
+  const edgeLatest = useRef({ openMobile, setOpenMobile, isTourActive: !!isTourActive });
+  useEffect(() => {
+    edgeLatest.current = { openMobile, setOpenMobile, isTourActive: !!isTourActive };
+  });
+  useEffect(() => {
+    if (!isMobile) return;
+    const g = {
+      tracking: false, claimed: false, startX: 0, startY: 0, openRight: 0, width: DRAWER_W,
+      visible: 0, history: [] as { x: number; t: number }[],
+    };
+    const panelOf = () => dragPanelRef.current;
+    const reset = () => {
+      const panel = panelOf();
+      const wasClaimed = g.claimed;
+      g.tracking = false;
+      g.claimed = false;
+      if (wasClaimed && panel) {
+        requestAnimationFrame(() => {
+          panel.style.transform = '';
+          panel.removeAttribute('data-dragging');
+        });
+      }
+    };
+    // Something else owns the screen or the gesture: never start.
+    const blocked = (target: EventTarget | null): boolean => {
+      const L = edgeLatest.current;
+      if (L.openMobile || L.isTourActive) return true;
+      if (window.innerWidth >= 768) return true;
+      if (document.body.classList.contains('lg-sheet-open')) return true;
+      const panel = panelOf();
+      if (!panel) return true;
+      const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-task-read-sheet]');
+      for (const d of Array.from(dialogs)) {
+        if (d === panel || panel.contains(d)) continue;
+        if (d.getAttribute('data-state') === 'closed' || d.getAttribute('aria-hidden') === 'true') continue;
+        if ((d as HTMLElement).getClientRects().length === 0) continue;
+        return true;
+      }
+      const ae = document.activeElement as HTMLElement | null;
+      if (ae && ae !== document.body && (ae.matches('input, textarea, select') || ae.isContentEditable)) return true;
+      // Only presses on the page itself. Anything portalled to <body> outside #root (image viewer,
+      // the Home / Meetings / Projects tours, dialogs, toasts) owns the screen while it is up.
+      const root = document.getElementById('root');
+      if (!(target instanceof Element) || !root || !root.contains(target)) return true;
+      // Scrubbers and sliders own a sideways drag of their own.
+      if (target.closest('input, select, textarea, audio, video, [role="slider"], .lg-grip')) return true;
+      // The press started on something that owns its own sideways gesture (task grip, Home's swipe
+      // rows, any touch-action other than auto) or inside a box that scrolls sideways (Gantt).
+      let n: Element | null = target;
+      while (n && n !== document.body && n !== document.documentElement) {
+        const cs = getComputedStyle(n);
+        if (cs.touchAction !== 'auto' && cs.touchAction !== 'manipulation') return true;
+        if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && n.scrollWidth > n.clientWidth + 1) return true;
+        n = n.parentElement;
+      }
+      return false;
+    };
+    const onStart = (e: TouchEvent) => {
+      if (g.claimed) { reset(); return; } // a second finger landed mid-swipe
+      g.tracking = false;
+      if (e.touches.length !== 1 || e.defaultPrevented) return;
+      const t = e.touches[0];
+      if (t.clientX > EDGE_ZONE) return;
+      if (blocked(e.target)) return;
+      g.tracking = true;
+      g.startX = t.clientX;
+      g.startY = t.clientY;
+      g.history = [{ x: t.clientX, t: e.timeStamp }];
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!g.tracking) return;
+      const panel = panelOf();
+      if (!panel || e.touches.length !== 1 || edgeLatest.current.openMobile) { reset(); return; }
+      const t = e.touches[0];
+      const dx = t.clientX - g.startX;
+      const dy = t.clientY - g.startY;
+      if (!g.claimed) {
+        if (e.defaultPrevented) { g.tracking = false; return; } // someone below owns this move
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g.tracking = false; return; } // a scroll
+        if (dx < -4) { g.tracking = false; return; } // leftward: not ours
+        // Rightward and at least as sideways as down: hold the browser's pan off while undecided,
+        // or the first move past its slop would hand the touch to scrolling for good.
+        if (dx > 0 && dx >= Math.abs(dy) && e.cancelable) e.preventDefault();
+        if (dx <= 10 || dx <= Math.abs(dy)) return; // undecided (same 10 px claim as the close-drag)
+        if (!e.cancelable) { g.tracking = false; return; } // the browser already took the pan
+        g.claimed = true;
+        // Where the panel's right edge sits when fully open (layout box, transform ignored).
+        g.width = panel.offsetWidth || DRAWER_W;
+        g.openRight = panel.offsetLeft + g.width;
+        panel.setAttribute('data-dragging', '');
+      }
+      if (e.cancelable) e.preventDefault();
+      // The panel's right edge sits UNDER the finger (its screen x, not its travel since the start, so
+      // a swipe that starts 20 px in does not leave the edge 20 px behind) and follows it 1:1; past
+      // fully open it rubber-bands (the close-drag's numbers, mirrored).
+      const raw = t.clientX - g.openRight;
+      const shift = raw <= 0 ? raw : (raw * g.width * 0.55) / (g.width + 0.55 * raw);
+      g.visible = g.openRight + shift;
+      panel.style.transform = `translateX(${shift}px)`;
+      g.history.push({ x: t.clientX, t: e.timeStamp });
+      if (g.history.length > 6) g.history.shift();
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (!g.tracking) return;
+      if (!g.claimed) { g.tracking = false; return; }
+      const panel = panelOf();
+      if (!panel) { reset(); return; }
+      // The gesture is ours: no synthesized mouse/click from this touch may tap the page or the panel.
+      if (e.cancelable) e.preventDefault();
+      const first = g.history[0];
+      const last = g.history[g.history.length - 1];
+      const dt = Math.max(1, last.t - first.t);
+      const vx = (last.x - first.x) / dt; // px/ms, positive = rightward
+      const open = vx > 0.5 || (g.visible > g.width * 0.35 && vx > -0.05);
+      g.tracking = false;
+      g.claimed = false;
+      // Commit the open synchronously (native listener: React would otherwise flush after the next
+      // frame), so data-state is already "open" when the inline transform is released below and the
+      // open transition starts from the finger's last position.
+      if (open) flushSync(() => edgeLatest.current.setOpenMobile(true));
+      requestAnimationFrame(() => {
+        panel.style.transform = '';
+        panel.removeAttribute('data-dragging');
+      });
+    };
+    const onCancel = () => { if (g.tracking) reset(); };
+    document.addEventListener('touchstart', onStart, { passive: true });
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onEnd, { passive: false });
+    document.addEventListener('touchcancel', onCancel, { passive: true });
+    return () => {
+      document.removeEventListener('touchstart', onStart);
+      document.removeEventListener('touchmove', onMove);
+      document.removeEventListener('touchend', onEnd);
+      document.removeEventListener('touchcancel', onCancel);
+      reset();
+    };
+  }, [isMobile]);
 
   const [launchingTourLabel, setLaunchingTourLabel] = useState<string | null>(null);
 
