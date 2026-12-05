@@ -33,6 +33,9 @@ interface TaskCardProps {
   task: Task;
   onUpdate: (task: Task) => void;
   onEditTask?: (task: Task) => void;
+  /** Phone (below 768 px): a tap on the card opens the host's read view (Stage 4). Without it the
+   *  old phone behaviour stays (title and description taps go straight to the Edit form). */
+  onViewTask?: (task: Task) => void;
   onAssignTask?: (task: Task) => void;
   onRequestChanges?: (task: Task) => void;
   onDismissChangeRequest?: (task: Task) => void;
@@ -56,7 +59,10 @@ const statusColors = {
   completed: 'bg-secondary text-foreground border-border',
 };
 
-export const TaskCard = ({ task, onUpdate, onEditTask, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, projects = [], scopeLabel }: TaskCardProps) => {
+// Phone read view: what counts as one of the grid card's own controls (they keep their own job).
+const GRID_PHONE_CONTROL_SELECTOR = 'button, a, input, textarea, label, [role="checkbox"], [role="menuitem"], [data-description-safe-zone], [data-card-control]';
+
+export const TaskCard = ({ task, onUpdate, onEditTask, onViewTask, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, projects = [], scopeLabel }: TaskCardProps) => {
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
   const { preferences } = useUserPreferences();
   useTimerAlert({
@@ -220,8 +226,47 @@ export const TaskCard = ({ task, onUpdate, onEditTask, onAssignTask, onRequestCh
     }
   };
 
+  // Phone read view (Stage 4): a tap on the card that is not one of its controls opens it. Clicks
+  // from inside a control, or from a portalled layer the card owns, are ignored.
+  // Press guard: a click whose target differs from the pressed element (press on one element,
+  // release on another) never opens the view, for a finger and a mouse alike.
+  const cardPressRef = useRef<{ x: number; y: number; target: EventTarget | null; inEditor: boolean; touch: boolean } | null>(null);
+  const handleCardPointerDown = (e: React.PointerEvent) => {
+    const el = e.target as HTMLElement | null;
+    cardPressRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      target: e.target,
+      inEditor: !!el?.closest?.('textarea, input'),
+      touch: e.pointerType === 'touch',
+    };
+  };
+  // The title and the description open the read view from their own click handlers, which run
+  // before the card's, so the press guard also runs in the card's click CAPTURE phase: a click whose
+  // target is not the pressed element and is not a card control is stopped before any handler below.
+  const handlePhoneClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    const press = cardPressRef.current;
+    if (e.detail === 0 || !press || press.target === e.target) return;
+    const el = e.target as HTMLElement | null;
+    if (!el || !e.currentTarget.contains(el)) return;
+    if (el.closest(GRID_PHONE_CONTROL_SELECTOR)) return;
+    cardPressRef.current = null;
+    e.stopPropagation();
+  };
+  const handlePhoneCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const press = cardPressRef.current;
+    cardPressRef.current = null;
+    const el = e.target as HTMLElement | null;
+    if (!el || !e.currentTarget.contains(el)) return;
+    if (el.closest(GRID_PHONE_CONTROL_SELECTOR)) return;
+    // Press and release on different elements (finger or mouse, any distance) never opens the view:
+    // the pressed element must be the clicked one. Keyboard-made clicks (detail 0) carry no press.
+    if (e.detail > 0 && press && press.target !== e.target) return;
+    onViewTask?.(task);
+  };
+
   return (
-    <Card variant="glass" className={`lg-grid-card p-2.5 hover:border-primary/50 ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}>
+    <Card variant="glass" data-grid-task-id={task.id} onPointerDownCapture={isMobile && onViewTask ? handleCardPointerDown : undefined} onClick={isMobile && onViewTask ? handlePhoneCardClick : undefined} onClickCapture={isMobile && onViewTask ? handlePhoneClickCapture : undefined} className={`lg-grid-card p-2.5 hover:border-primary/50 ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''}`}>
         <div className="space-y-1.5">
           <div className="flex items-start gap-2">
             <Checkbox
@@ -247,7 +292,8 @@ export const TaskCard = ({ task, onUpdate, onEditTask, onAssignTask, onRequestCh
                       if (task.assignedToEmail) return;
                       pendingCaretRef.current = getCaretOffsetFromPoint(e);
                     }}
-                    onClick={() => {
+                    onClick={(e) => {
+                      if (isMobile && onViewTask) { e.stopPropagation(); onViewTask(task); return; }
                       if (isMobile) { onEditTask?.(task); return; }
                       if (!task.assignedToEmail) setIsEditingTitle(true);
                     }}
@@ -315,7 +361,8 @@ export const TaskCard = ({ task, onUpdate, onEditTask, onAssignTask, onRequestCh
               onMouseDown={(e) => {
                 pendingCaretRef.current = getCaretOffsetFromPoint(e);
               }}
-              onClick={() => {
+              onClick={(e) => {
+                if (isMobile && onViewTask) { e.stopPropagation(); onViewTask(task); return; }
                 if (isMobile) { onEditTask?.(task); return; }
                 setIsEditingDescription(true);
               }}
@@ -349,6 +396,7 @@ export const TaskCard = ({ task, onUpdate, onEditTask, onAssignTask, onRequestCh
         <div className="flex items-center gap-3 text-sm text-muted-foreground">
           {task.dueDate && (
             <div 
+              data-card-control
               className="flex items-center gap-1 cursor-pointer hover:bg-accent/50 rounded px-2 py-0.5 -mx-2 transition-colors"
               onClick={handleDateClick}
             >

@@ -335,6 +335,12 @@ test.describe('phone 390x844: converted dialogs run the touch-safe path', () => 
 
       // ---- Edit Task, and the STACKED case on top of it --------------------
       await page.getByText(taskTitle, { exact: true }).first().click();
+      // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+      await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+      await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).click();
+      // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+      await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+      await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
       const editSheet = page.locator('.lg-editsheet');
       await expect(editSheet).toBeVisible({ timeout: 10000 });
       await assertTouchSafe(page, editSheet, 'Edit Task');

@@ -32,6 +32,7 @@ interface DraggableTaskListProps {
   onUpdate: (task: Task) => void;
   onBatchUpdate?: (tasks: Task[]) => void;
   onEditTask?: (task: Task) => void;
+  onViewTask?: (task: Task) => void;
   onEditTaskImages?: (task: Task) => void;
   onEditTaskDates?: (task: Task) => void;
   onAssignTask?: (task: Task) => void;
@@ -68,6 +69,7 @@ interface SortableTaskItemProps {
   task: Task;
   onUpdate: (task: Task) => void;
   onEditTask?: (task: Task) => void;
+  onViewTask?: (task: Task) => void;
   onEditTaskImages?: (task: Task) => void;
   onEditTaskDates?: (task: Task) => void;
   onAssignTask?: (task: Task) => void;
@@ -88,6 +90,7 @@ const SortableTaskItem = ({
   task,
   onUpdate,
   onEditTask,
+  onViewTask,
   onEditTaskImages,
   onEditTaskDates,
   onAssignTask,
@@ -136,6 +139,7 @@ const SortableTaskItem = ({
           task={task}
           onUpdate={onUpdate}
           onEditTask={onEditTask}
+          onViewTask={onViewTask}
           onEditTaskImages={onEditTaskImages}
           onEditTaskDates={onEditTaskDates}
           onAssignTask={onAssignTask}
@@ -160,6 +164,7 @@ export const DraggableTaskList = ({
   onUpdate,
   onBatchUpdate,
   onEditTask,
+  onViewTask,
   onEditTaskImages,
   onEditTaskDates,
   onAssignTask,
@@ -420,6 +425,7 @@ export const DraggableTaskList = ({
                       task={task}
                       onUpdate={onUpdate}
                       onEditTask={onEditTask}
+                      onViewTask={onViewTask}
                       onEditTaskImages={onEditTaskImages}
                       onEditTaskDates={onEditTaskDates}
                       onAssignTask={onAssignTask}

@@ -400,6 +400,12 @@ test.describe('mobile: share-status pill is visible on phones', () => {
 
       // ---- (d) Edit Task sheet opened from /app (tap the grid card's title) ----
       await card.getByText(taskTitle, { exact: true }).first().click();
+      // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+      await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+      await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).click();
+      // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+      await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+      await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
       const appSheet = page.locator('.lg-editsheet');
       await expect(appSheet).toBeVisible({ timeout: 10000 });
       await expect(chipIn(appSheet, fakeEmail), 'the sheet header chip must be visible when opened from /app').toBeVisible({ timeout: 5000 });
@@ -763,6 +769,12 @@ test.describe('mobile: a share on one surface shows its chip on the other, no re
       const row = taskRow(page, taskTitleA);
       await expect(row).toBeVisible({ timeout: 15000 });
       await row.getByText(taskTitleA, { exact: true }).first().tap();
+      // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+      await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+      await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).tap();
+      // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+      await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+      await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
       const appSheet = page.locator('.lg-editsheet');
       await expect(appSheet).toBeVisible({ timeout: 10000 });
       await shareFrom(appSheet, fakeEmailFromApp);
@@ -816,6 +828,12 @@ test.describe('mobile: a share on one surface shows its chip on the other, no re
       ).toBeVisible({ timeout: 5000 });
 
       await rowBAfter.getByText(taskTitleB, { exact: true }).first().tap();
+      // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+      await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+      await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).tap();
+      // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+      await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+      await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
       const appSheetBAfter = page.locator('.lg-editsheet');
       await expect(appSheetBAfter).toBeVisible({ timeout: 10000 });
       await expect(

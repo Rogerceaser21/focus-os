@@ -304,6 +304,12 @@ test('393x852: opening a task uses the dialog path and never shifts the content 
 
   // Both layout branches (mobile + desktop) are in the DOM; only one is shown.
   await page.locator('[data-task-card]').first().locator('h3:visible').first().tap();
+  // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+  await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+  await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).tap();
+  // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+  await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+  await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
   await expect(page.locator('.lg-editsheet')).toBeVisible();
 
   // No docked pane exists at this width, and the column is untouched.

@@ -60,6 +60,8 @@ function useTouchSafe(): boolean {
 interface TouchSurfaceState {
   /** true when this surface is running the non-modal, touch-safe path. */
   touchSafe: boolean;
+  /** exit tracker hook-up (TouchDialog's onExitComplete); undefined when unused. */
+  onPartGone?: () => void;
   /** identifies THIS surface's hand-rendered dim, so a stacked surface's dim can
    *  never dismiss the one underneath it (see ownDimOnly below). */
   surfaceId: string;
@@ -104,23 +106,47 @@ function useBodyScrollLock(active: boolean): void {
  *  it costs no JS listener. A pointer down on the dim is still "outside" to
  *  DismissableLayer, so tapping it closes the surface exactly as it did when
  *  modal. */
+/** Calls `onGone` (latest value) when this node unmounts. Used by the exit
+ *  tracker below: a Presence-managed part (the dim, the content) unmounts only
+ *  after its own out keyframe has run, so its unmount IS "this part has left
+ *  the screen". Returns nothing visible. */
+function useOnUnmount(onGone?: () => void): void {
+  const ref = React.useRef(onGone);
+  ref.current = onGone;
+  React.useEffect(() => () => ref.current?.(), []);
+}
+
+/** The dim's node. forwardRef because Radix Portal (asChild) and Presence hand
+ *  it the ref they use to watch its out keyframe. */
+const TouchDimNode = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement> & { onGone?: () => void; "data-sheet-overlay": string; "data-state": string }
+>(({ onGone, ...props }, ref) => {
+  useOnUnmount(onGone);
+  return <div ref={ref} {...props} />;
+});
+TouchDimNode.displayName = "TouchDimNode";
+
 const TouchDim = ({
   Portal,
   surfaceId,
   open,
   className,
+  onGone,
 }: {
   Portal: typeof DialogPortal;
   surfaceId: string;
   open: boolean;
   className: string;
+  onGone?: () => void;
 }) => (
   <Portal>
-    <div
+    <TouchDimNode
       aria-hidden="true"
       data-sheet-overlay={surfaceId}
       data-state={open ? "open" : "closed"}
       className={className}
+      onGone={onGone}
     />
   </Portal>
 );
@@ -155,6 +181,12 @@ const ownDimOnly =
     if (dim?.getAttribute("data-sheet-overlay") !== surfaceId) event.preventDefault();
   };
 
+/** Renders nothing; reports its own unmount (see useOnUnmount). */
+const TouchExitSentinel = ({ onGone }: { onGone: () => void }) => {
+  useOnUnmount(onGone);
+  return null;
+};
+
 /* ── DIALOG ──────────────────────────────────────────────────────────────── */
 
 type DialogProps = React.ComponentPropsWithoutRef<typeof Dialog>;
@@ -163,13 +195,51 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogContent>;
 /** DialogOverlay's own classes, plus the touch-action rule. */
 const DIALOG_DIM = "lg-overlay lg-sheet-overlay fixed inset-0 z-[110] bg-background/60 backdrop-blur-sm";
 
-const TouchDialog = ({ children, ...props }: DialogProps) => {
+type TouchDialogProps = DialogProps & {
+  /** Fires once the surface has FULLY left the screen after a close: its
+   *  content and its dim have both been unmounted by Radix Presence, i.e. both
+   *  out keyframes have run (or there was none, under reduced motion). A host
+   *  that must change what this surface shows, or open another surface, waits
+   *  for this instead of a timer, so nothing is emptied while still on screen
+   *  and two dims never stack. Tracked on the touch-safe path (dim + content);
+   *  on the stock modal path only the content is tracked. Read the latest
+   *  value; it is never called while `open` is true. */
+  onExitComplete?: () => void;
+};
+
+const TouchDialog = ({ children, onExitComplete, ...props }: TouchDialogProps) => {
   const touchSafe = useTouchSafe();
   const surfaceId = React.useId();
   const open = props.open === true;
   useBodyScrollLock(touchSafe && open);
 
-  const value = React.useMemo<TouchSurfaceState>(() => ({ touchSafe, surfaceId }), [touchSafe, surfaceId]);
+  // Exit tracker: each tracked part reports its unmount; the call goes out
+  // when the last of them has gone and the surface is closed. Refs here hold
+  // the LATEST props for a commit-phase callback, they are not render latches.
+  const latest = React.useRef({ open, onExitComplete, touchSafe });
+  latest.current = { open, onExitComplete, touchSafe };
+  const goneParts = React.useRef(new Set<string>());
+  const onPartGone = React.useMemo(() => {
+    if (!onExitComplete) return undefined;
+    return (part: string) => {
+      const l = latest.current;
+      if (l.open) return; // StrictMode re-mount or a re-open: not an exit
+      goneParts.current.add(part);
+      const need = l.touchSafe ? ["dim", "content"] : ["content"];
+      if (need.every((p) => goneParts.current.has(p))) {
+        goneParts.current.clear();
+        l.onExitComplete?.();
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!onExitComplete]);
+  // A fresh open starts a fresh count.
+  if (open && goneParts.current.size) goneParts.current.clear();
+
+  const value = React.useMemo<TouchSurfaceState>(
+    () => ({ touchSafe, surfaceId, onPartGone: onPartGone ? () => onPartGone("content") : undefined }),
+    [touchSafe, surfaceId, onPartGone],
+  );
 
   if (!touchSafe) {
     // Stock modal dialog, untouched: same Radix Root, same props.
@@ -184,7 +254,13 @@ const TouchDialog = ({ children, ...props }: DialogProps) => {
     <TouchSurfaceContext.Provider value={value}>
       {/* NON-MODAL ON PURPOSE — see the file header for the sim bisect. */}
       <Dialog {...props} modal={false}>
-        <TouchDim Portal={DialogPortal} surfaceId={surfaceId} open={open} className={DIALOG_DIM} />
+        <TouchDim
+          Portal={DialogPortal}
+          surfaceId={surfaceId}
+          open={open}
+          className={DIALOG_DIM}
+          onGone={onPartGone ? () => onPartGone("dim") : undefined}
+        />
         {children}
       </Dialog>
     </TouchSurfaceContext.Provider>
@@ -195,11 +271,19 @@ TouchDialog.displayName = "TouchDialog";
 const TouchDialogContent = React.forwardRef<
   React.ElementRef<typeof DialogContent>,
   DialogContentProps
->(({ onInteractOutside, ...props }, ref) => {
+>(({ onInteractOutside, children, ...props }, ref) => {
   const state = React.useContext(TouchSurfaceContext);
+  // Rendered INSIDE the content, so it unmounts exactly when Presence unmounts
+  // the content (after its out keyframe). Only when a host asked for it.
+  const sentinel = state?.onPartGone ? <TouchExitSentinel onGone={state.onPartGone} /> : null;
 
   if (!state?.touchSafe) {
-    return <DialogContent ref={ref} onInteractOutside={onInteractOutside} {...props} />;
+    return (
+      <DialogContent ref={ref} onInteractOutside={onInteractOutside} {...props}>
+        {children}
+        {sentinel}
+      </DialogContent>
+    );
   }
 
   return (
@@ -208,7 +292,10 @@ const TouchDialogContent = React.forwardRef<
       {...props}
       data-sheet-mode="nonmodal"
       onInteractOutside={ownDimOnly(state.surfaceId, onInteractOutside)}
-    />
+    >
+      {children}
+      {sentinel}
+    </DialogContent>
   );
 });
 TouchDialogContent.displayName = "TouchDialogContent";

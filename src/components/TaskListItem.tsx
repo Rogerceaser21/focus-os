@@ -33,11 +33,15 @@ import { LinkifiedText } from '@/components/LinkifiedText';
 import { parseLinks } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import { dragCarriesFiles, imageFilesFromDrop } from '@/lib/taskImageAttach';
+import { priorityColors, statusColors } from '@/lib/taskChipStyles';
 
 interface TaskListItemProps {
   task: Task;
   onUpdate: (task: Task) => void;
   onEditTask?: (task: Task) => void;
+  /** Phone (below 768 px): one tap on the task opens the host's read view (Stage 4). Hosts that
+   *  do not pass it keep the old phone behaviour (straight to the Edit form). */
+  onViewTask?: (task: Task) => void;
   onEditTaskImages?: (task: Task) => void;
   onEditTaskDates?: (task: Task) => void;
   onAssignTask?: (task: Task) => void;
@@ -61,18 +65,6 @@ interface TaskListItemProps {
   foldClosing?: boolean;
 }
 
-const priorityColors = {
-  low: 'bg-secondary/70 text-foreground border-border',
-  medium: 'bg-accent/20 text-foreground border-accent/30',
-  high: 'bg-primary/15 text-foreground border-primary/25',
-  urgent: 'bg-destructive/15 text-foreground border-destructive/25',
-};
-
-const statusColors = {
-  todo: 'bg-muted text-foreground border-border',
-  'in-progress': 'bg-primary/15 text-foreground border-primary/25',
-  completed: 'bg-secondary text-foreground border-border',
-};
 
 // An inline edit box whose height CSS derives from its text (Igor, 2026-12-04: "it doesn't close, it
 // moves"). The old autosize set height 'auto' and read scrollHeight, at mount and on every key: the
@@ -101,7 +93,10 @@ const GrowTextarea = forwardRef<HTMLTextAreaElement, Omit<TextareaProps, 'value'
 );
 GrowTextarea.displayName = 'GrowTextarea';
 
-export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
+// Phone read view: what counts as one of the card's own controls (they keep their own job).
+const PHONE_CONTROL_SELECTOR = 'button, a, input, textarea, label, [role="checkbox"], [role="menuitem"], [data-third-row], [data-description-safe-zone]';
+
+export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
   const { user } = useAuth();
   const { preferences } = useUserPreferences(user?.id);
@@ -348,6 +343,9 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   };
 
   const openTitleEditor = ({ expand = false, openTask = false } = {}) => {
+    // Phone read view: reading is open to every task, a received shared one included (its Edit
+    // form locks what it must); the old straight-to-Edit tap stays for hosts without a read view.
+    if (isMobile && onViewTask) { onViewTask(task); return; }
     if (task.assignedToEmail) return;
     if (isMobile) { onEditTask?.(task); return; }
     if (openTask && !isIndividuallyExpanded) {
@@ -360,7 +358,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
   };
 
   const openDescriptionEditor = () => {
-    if (isMobile) { onEditTask?.(task); return; }
+    if (isMobile) { (onViewTask ?? onEditTask)?.(task); return; }
     if (!isIndividuallyExpanded) {
       onTaskClick();
       // Clicked while it was still folding shut: this click re-opens it for reading (its old
@@ -410,6 +408,40 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
       if (!press.touch && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
     }
     onTaskClick();
+  };
+
+  // Phone read view (Stage 4, 2026-12-05): below 768 px a tap anywhere on the card that is not one
+  // of its own controls opens the host's read view. Controls (checkbox, play/pause, chips, share,
+  // links, the grip) keep their own job: a click that started on or inside one is ignored here, and
+  // so is a click from a portalled layer the card owns (a menu, a dialog), which React bubbles
+  // through the card although it is not inside it on the page. Stricter press guard than handleCardClick:
+  // press and release on different elements never opens the view (finger or mouse, any distance).
+  const phoneReadView = isMobile && !!onViewTask;
+  // The title and the description open the read view from their OWN click handlers (openTitleEditor,
+  // openDescriptionEditor), which run before the card's. So the press guard also runs in the card's
+  // click CAPTURE phase: a click whose target is not the pressed element and is not a card control
+  // (press on one element, release on another, finger or mouse) is stopped here before any handler
+  // below can open the view. Controls keep their own clicks (a mouse press on a button's icon that
+  // releases on the button itself targets the button).
+  const handlePhoneClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    const press = cardPressRef.current;
+    if (e.detail === 0 || !press || press.target === e.target) return;
+    const el = e.target as HTMLElement | null;
+    if (!el || !e.currentTarget.contains(el)) return;
+    if (el.closest(PHONE_CONTROL_SELECTOR)) return;
+    cardPressRef.current = null;
+    e.stopPropagation();
+  };
+  const handlePhoneCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const press = cardPressRef.current;
+    cardPressRef.current = null;
+    const el = e.target as HTMLElement | null;
+    if (!el || !e.currentTarget.contains(el)) return;
+    if (el.closest(PHONE_CONTROL_SELECTOR)) return;
+    // Press and release on different elements (finger or mouse, any distance) never opens the view:
+    // the pressed element must be the clicked one. Keyboard-made clicks (detail 0) carry no press.
+    if (e.detail > 0 && press && press.target !== e.target) return;
+    onViewTask?.(task);
   };
 
 
@@ -641,7 +673,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
         className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
         onMouseDownCapture={armReadViewSelection}
-        onClick={handleCardClick}
+        onClickCapture={phoneReadView ? handlePhoneClickCapture : undefined}
+        onClick={phoneReadView ? handlePhoneCardClick : handleCardClick}
         {...imageDropHandlers}
       >
         <div className="flex items-center gap-1 min-w-0">
@@ -815,7 +848,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onEditTaskImages, onE
         className={`group w-full glass-card rounded-lg p-1.5 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
         onMouseDownCapture={armReadViewSelection}
-        onClick={isMobile && globalViewMode === 'compact' ? undefined : handleCardClick}
+        onClickCapture={phoneReadView ? handlePhoneClickCapture : undefined}
+        onClick={phoneReadView ? handlePhoneCardClick : isMobile && globalViewMode === 'compact' ? undefined : handleCardClick}
         {...imageDropHandlers}
       >
         {/* Mobile/Tablet Layout */}

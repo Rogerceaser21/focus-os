@@ -460,6 +460,12 @@ test.describe('mobile: share pill refreshes live, no reload', () => {
         // expand/edit-inline state. Match on the title text itself so this
         // works regardless of which tag the active view renders it as.
         await card.getByText(taskTitle, { exact: true }).first().tap();
+        // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+        await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+        await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).tap();
+        // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+        await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+        await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
         await expect(page.locator('.lg-editsheet')).toBeVisible({ timeout: 10000 });
       };
       await openSheet();

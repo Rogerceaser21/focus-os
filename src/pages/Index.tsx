@@ -53,6 +53,7 @@ import { useUserPreferences, type UserPreferences } from '@/hooks/useUserPrefere
 import { TaskTour } from '@/components/TaskTour';
 import { ProjectTour } from '@/components/ProjectTour';
 import { EditTaskDialog } from '@/components/EditTaskDialog';
+import { TaskReadSheet } from '@/components/TaskReadSheet';
 import { DraggableTaskList } from '@/components/DraggableTaskList';
 import { ShareItemDialog } from '@/components/ShareItemDialog';
 import { ShareStatusPopover } from '@/components/ShareStatusPopover';
@@ -277,6 +278,35 @@ const Index = () => {
   const handleEditTaskDates = (task: Task) => {
     setEditHighlight(prev => ({ target: 'dates', nonce: (prev?.nonce ?? 0) + 1 }));
     setEditingTask(task);
+  };
+  // Phone read view (Stage 4, 2026-12-05): below 768 px one tap on a task opens a read-only bottom
+  // sheet (TaskReadSheet), not the Edit form. Only the id and the open flag are state; the task shown
+  // is looked up LIVE in allTasks during render (readTask below), so a photo added from the sheet
+  // shows at once and a task that disappears closes it. The id outlives the close so the sheet still
+  // has its content while it slides out.
+  // `editAfter` = the close came from the sheet's Edit button: the Edit form opens once the sheet
+  // has fully gone (onReadExitComplete below).
+  const [readView, setReadView] = useState<{ id: string; open: boolean; editAfter?: boolean } | null>(null);
+  const openReadView = (task: Task) => setReadView({ id: task.id, open: true });
+  // Close = open:false only. The sheet plays its 240 ms slide-out and its dim its fade; the id (and
+  // so the sheet's content) is dropped only when TouchDialog reports BOTH have been unmounted by
+  // Radix Presence (onExitComplete), never on a timer: a timer and the CSS keyframe are two clocks,
+  // and on a loaded machine the timer won and emptied the panel while it was still on screen
+  // (skeptic, 2026-12-05). A re-open before that keeps the sheet and its content.
+  const closeReadView = () => {
+    setReadView(v => (v && v.open ? { ...v, open: false } : v));
+  };
+  // Edit hands over AFTER the read view has fully gone (the mock-up's order): one surface leaves,
+  // then the Edit form is born, so no layer is created while the other's keyframe runs, the two
+  // dims never stack, and the sheet is never shown emptied.
+  // Read-view photo uploads in flight (count, so two picks in a row stay covered). While it is above
+  // zero the sheet shows "Uploading..." and disables Add photo and Edit, and editFromReadView does
+  // nothing: an Edit form opened mid-upload made the attach queue's pane-open gate delete the photo
+  // (skeptic, 2026-12-05). Set in attachImagesFromReadView, cleared when its queued run settles.
+  const [readUploads, setReadUploads] = useState(0);
+  const editFromReadView = (task: Task) => {
+    if (readUploads > 0) return;
+    setReadView(v => (v && v.id === task.id ? { ...v, open: false, editAfter: true } : v));
   };
   const [taskToShare, setTaskToShare] = useState<Task | null>(null);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
@@ -1976,6 +2006,18 @@ https://www.skyscanner.com`,
   //
   // The candidate is derived during render. Full density has no single open task
   // (every card shows open and the clicked id is invisible), so it has none.
+  const readTask = readView ? allTasks.find(t => t.id === readView.id) ?? null : null;
+  const readOpen = isMobile && !!readView?.open && !!readTask;
+  // Called by TouchDialog once the read sheet's content AND dim have been unmounted. Clears the id
+  // (also when the sheet closed because its task disappeared) and, after Edit, opens the Edit form
+  // for the live task.
+  const onReadExitComplete = () => {
+    const v = readView;
+    if (!v || (v.open && readTask)) return;
+    setReadView(null);
+    if (v.editAfter && readTask) setEditingTask(readTask);
+  };
+
   const attachCandidateId = viewMode === 'list' && globalCardView !== 'full' && expandedTaskIds.size === 1
     ? expandedTaskIds.values().next().value as string
     : null;
@@ -2133,6 +2175,62 @@ https://www.skyscanner.com`,
     attachQueueRef.current = attachQueueRef.current
       .then(run)
       .catch((err) => { console.warn('[Index] photo attach failed:', err); });
+  };
+
+  /**
+   * "Add photo" in the phone read view (Stage 4). Same queue and the same law-2 save as a list
+   * paste: cap judged on the STORED row, upload, then the images-only PATCH (saveAttachedImage),
+   * and an uploaded object is deleted only when the row provably did not take it ('absent'). It
+   * does not go through resolveAttachTarget, because the read view is itself a dialog and the card
+   * may sit under it; its own gates: the task still exists, is not a received shared task, and no
+   * Edit or Add pane has opened (that pane owns the task's photos, as for a paste).
+   */
+  const attachImagesFromReadView = (taskId: string, files: File[]): Promise<void> => {
+    const paneOpen = () => !!attachLatestRef.current.editingTask || attachLatestRef.current.addTaskDialogOpen;
+    const run = async () => {
+      for (const file of files) {
+        const live = attachLatestRef.current.allTasks.find(t => t.id === taskId);
+        if (!live || live.assignedToEmail) return;
+        if (paneOpen()) { toastTaskImagePaneOpen(); return; }
+        const stored = await readStoredImages(taskId);
+        if (!stored) {
+          toast.error('Photos not saved, try again');
+          return;
+        }
+        if (Math.max(stored.length, live.images?.length ?? 0) >= MAX_TASK_IMAGES) {
+          toastTaskImageCap();
+          return;
+        }
+        const path = await uploadTaskImageWithToast(file, attachLatestRef.current.userId, { announce: false });
+        if (!path) return;
+        // Before any save was attempted: a pane that opened meanwhile, or a task that went away,
+        // means no save and no orphan.
+        if (paneOpen()) {
+          await deleteTaskImage(path);
+          toastTaskImagePaneOpen();
+          return;
+        }
+        if (!attachLatestRef.current.allTasks.some(t => t.id === taskId)) {
+          await deleteTaskImage(path);
+          return;
+        }
+        const outcome = await saveAttachedImage(taskId, path);
+        if (outcome === 'saved') {
+          toastTaskImageUploaded();
+          continue;
+        }
+        if (outcome === 'absent') await deleteTaskImage(path);
+        toast.error('Photos not saved, try again');
+        return;
+      }
+    };
+    setReadUploads(n => n + 1);
+    const done = attachQueueRef.current
+      .then(run)
+      .catch((err) => { console.warn('[Index] read view photo attach failed:', err); })
+      .finally(() => setReadUploads(n => Math.max(0, n - 1)));
+    attachQueueRef.current = done;
+    return done;
   };
 
   const handleImageDrop = (task: Task, files: File[]) => {
@@ -3598,6 +3696,7 @@ https://www.skyscanner.com`,
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
                   onEditTask={setEditingTask}
+                  onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
                   onAssignTask={handleAssignTask}
@@ -3621,6 +3720,7 @@ https://www.skyscanner.com`,
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
                   onEditTask={setEditingTask}
+                  onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
                   onAssignTask={handleAssignTask}
@@ -3644,6 +3744,7 @@ https://www.skyscanner.com`,
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
                   onEditTask={setEditingTask}
+                  onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
                   onAssignTask={handleAssignTask}
@@ -3667,6 +3768,7 @@ https://www.skyscanner.com`,
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
                   onEditTask={setEditingTask}
+                  onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
                   onAssignTask={handleAssignTask}
@@ -3702,19 +3804,19 @@ https://www.skyscanner.com`,
               {renderProjectBar()}
 
               <TabsContent value="all" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status !== 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status !== 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="todo" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'todo').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'todo').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="in-progress" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'in-progress').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'in-progress').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="completed" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
             </Tabs> : viewMode === 'gantt' ? <div className="flex-initial min-h-0 lg-content">
               <GanttChart 
@@ -3791,7 +3893,7 @@ https://www.skyscanner.com`,
         {/* Radial FAB - compact (double-tap to return home). Hidden behind every
             modal surface, the one-bar sheets included — the FAB is not portalled,
             so without this it paints over an open sheet. */}
-        {!dialogOpen && !settingsOpen && !editingTask && !addTaskDialogOpen && !onebarSheet && (
+        {!dialogOpen && !settingsOpen && !editingTask && !addTaskDialogOpen && !onebarSheet && !(isMobile && readView) && (
           <RecordFAB onBrainDump={() => navigate('/home?braindump=1')} />
         )}
       </div>
@@ -3843,6 +3945,20 @@ https://www.skyscanner.com`,
           selectedSpecialList={selectedSpecialList}
           projects={orderedProjects}
           showTrigger={false}
+        />
+      )}
+
+      {/* Phone read view (Stage 4): one tap on a task opens this; Edit hands over to the form below. */}
+      {isMobile && (
+        <TaskReadSheet
+          task={readTask}
+          open={readOpen}
+          onOpenChange={(open) => { if (!open) closeReadView(); }}
+          onEdit={editFromReadView}
+          onExitComplete={onReadExitComplete}
+          onAddPhotos={(task, files) => attachImagesFromReadView(task.id, files)}
+          uploading={readUploads > 0}
+          projects={orderedProjects}
         />
       )}
 

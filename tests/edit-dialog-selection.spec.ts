@@ -216,8 +216,18 @@ test.describe('mobile 390x844: the Edit Task sheet is non-modal', () => {
       const openSheet = async () => {
         await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible({ timeout: 25000 });
         await page.getByText(taskTitle, { exact: true }).first().click();
+        // Stage 4 (2026-12-05): below 768 px a tap opens the read view first; its Edit button hands over to the Edit form.
+        await expect(page.locator('[data-task-read-sheet]')).toBeVisible({ timeout: 10000 });
+        await page.locator('[data-task-read-sheet]').getByRole('button', { name: 'Edit', exact: true }).click();
+        // ...and the read view (with its own dim) has finished sliding away before the Edit form is checked.
+        await expect(page.locator('[data-task-read-sheet]')).toHaveCount(0, { timeout: 5000 });
+        await expect(page.locator('[data-sheet-overlay][data-state="closed"]')).toHaveCount(0, { timeout: 5000 });
         await expect(sheet).toBeVisible({ timeout: 10000 });
         await expect(page.locator('#description')).toBeVisible({ timeout: 10000 });
+        // The Edit form is now born only after the read view AND its dim are gone (fix round 2), so at
+        // this point its 480 ms lg-sheet-in is just starting: let it finish before any box is measured,
+        // or a tap point taken mid-slide lands on the sheet once it has risen.
+        await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
       };
 
       // ---- (1) mode + overlay + the mechanism ------------------------------

@@ -2278,3 +2278,50 @@ body.lg-sheet-open {
 .lg-sheet-overlay {
   touch-action: none;
 }
+
+/* ── Phone read view (Stage 4, 2026-12-05) ────────────────────────────────────
+   src/components/TaskReadSheet.tsx. A bottom sheet that leaves a strip of the
+   list visible at the top. Same mechanism as the phone Edit form
+   (.lg-editsheet): a transform-only keyframe keyed on Radix's data-state, run
+   in the mount window the shipping dialogs already use; Radix Presence waits
+   for the out keyframe before unmounting. Calm values from the approved
+   mock-up: in 0.36 s power3.out, out 0.24 s power2.in. The mock-up's 8 px
+   per-item rise with a 0.03 s stagger is NOT run (skeptic round 1): it ran
+   child opacity keyframes while the sheet's own layer was being born, a
+   departure from the Edit form's pattern under the white-flash law.
+   `.lg-readsheet.lg-modal` outranks `.lg-modal`'s
+   blur/opacity keyframes. The out keyframe starts from --read-drag so a
+   drag-to-close slides on from where the finger let go. */
+.lg-readsheet.lg-modal {
+  position: fixed;
+  top: calc(var(--shell-top-inset, env(safe-area-inset-top, 0px)) + var(--shell-top-tune, 0px) + 52px);
+  bottom: 0;
+  left: 0;
+  right: 0;
+  max-height: none;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  transform: none;
+  overflow: hidden;
+}
+.lg-readsheet-grab { touch-action: none; }
+.lg-readsheet.lg-modal[data-state='open'] {
+  animation: lg-read-in 360ms cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+.lg-readsheet.lg-modal[data-state='closed'] {
+  animation: lg-read-out 240ms cubic-bezier(0.55, 0.085, 0.68, 0.53) forwards;
+}
+@keyframes lg-read-in {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+@keyframes lg-read-out {
+  from { transform: translateY(var(--read-drag, 0px)); }
+  to   { transform: translateY(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-readsheet.lg-modal[data-state='open'],
+  .lg-readsheet.lg-modal[data-state='closed'] {
+    animation: none !important;
+  }
+}
