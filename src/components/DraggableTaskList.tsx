@@ -26,6 +26,7 @@ import { TaskListItem } from '@/components/TaskListItem';
 import { GripVertical } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { TaskFoldController, prefersReducedMotion } from '@/lib/taskFold';
+import { TaskArrivalController } from '@/lib/taskArrival';
 
 interface DraggableTaskListProps {
   tasks: Task[];
@@ -54,9 +55,17 @@ interface DraggableTaskListProps {
    * density, Stage 3). Index sets it only on the visible tab's list; every other user of this
    * list (and of TaskListItem) keeps the instant change. */
   foldMotion?: boolean;
+  /** Arrival motion (Stage 5.1): a row that appears in this already-rendered list eases in.
+   * Index passes it only on the visible, open (not Done) tab once the first load has finished.
+   * `key` is the list's identity (project, special list, search, tab, view, density): a commit
+   * whose key differs from the previous one is a switch, never an arrival. `bulkRef` is true for
+   * the one commit that follows a whole-list apply (refetch, cache, hydration): never animated. */
+  arrival?: { key: string; bulkRef: { current: boolean } };
 }
 
 const PRIORITY_ORDER: TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
+
+const ARRIVAL_MAX = 6;
 
 const PRIORITY_LABELS: Record<TaskPriority, { label: string; color: string }> = {
   urgent: { label: 'Urgent', color: 'text-destructive' },
@@ -180,6 +189,7 @@ export const DraggableTaskList = ({
   imageDropTaskId,
   onImageDrop,
   foldMotion = false,
+  arrival,
 }: DraggableTaskListProps) => {
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -227,6 +237,11 @@ export const DraggableTaskList = ({
     if (!foldMotion || isMobile || isReorderMode) { foldCtl.cancel(); return; }
     if (globalViewMode !== 'compact' || !foldCtl.isVisible()) { foldCtl.cancel(); return; }
     if (!foldOn) { foldCtl.holdOnce(); return; } // reduced motion: instant, same end place
+    // a task that is still easing in when it is opened: no fold (it cannot measure a half-grown row); the row keeps
+    // easing to its new full size and the open appears with it, so no frame carries a whole row's jump
+    const arriving = [...expandedTaskIds].filter((id) => arrivalRef.has(id));
+    if (arriving.length && closingIds.size === 0) { arriving.forEach((id) => arrivalRef.settle(id)); foldCtl.holdOnce(); return; }
+    arrivalRef.finish([...expandedTaskIds, ...closingIds]); // the fold measures real heights
     const doneNow = foldCtl.plan(expandedTaskIds, closingIds);
     if (doneNow.length) {
       // pre-paint, synchronous: a card with nothing to fold is committed closed in this same frame
@@ -237,7 +252,42 @@ export const DraggableTaskList = ({
     }
   }, [expandedTaskIds]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => foldCtl.dispose(), [foldCtl]);
+
+  // ---- Arrival motion (Stage 5.1, 2026-12-06) ----
+  // Detected in a layout effect (pre-paint) by diffing this commit's ids against the previous
+  // commit's. Fires only when: arrival is on (first load done, open tab), the list identity key is
+  // unchanged since the previous commit, at most ARRIVAL_MAX rows are new, the commit is not a
+  // whole-list apply, the list is on screen, and reduced motion is off. The ids are recorded on
+  // EVERY commit, so rows that appeared while the list was hidden or switching never animate later.
+  const arrivalCtl = useRef<TaskArrivalController | null>(null);
+  if (!arrivalCtl.current) arrivalCtl.current = new TaskArrivalController();
+  const arrivalRef = arrivalCtl.current;
+  const seenRef = useRef<{ key: string | null; ids: Set<string>; groups: Set<string> }>({ key: null, ids: new Set(), groups: new Set() });
+  useLayoutEffect(() => {
+    arrivalRef.setRoot(listRef.current);
+    const prev = seenRef.current;
+    const key = arrival ? arrival.key : null;
+    const ids = new Set(tasks.map((t) => t.id));
+    const groups = new Set(tasks.map((t) => t.priority));
+    seenRef.current = { key, ids, groups };
+    if (key !== prev.key) arrivalRef.finishAll(); // a switch ends any motion at once
+    if (!arrival || key !== prev.key || prev.key === null) return;
+    if (arrival.bulkRef.current) return;
+    const added: string[] = [];
+    for (const id of ids) if (!prev.ids.has(id)) added.push(id);
+    // more than ARRIVAL_MAX rows in one commit, or in motion at once (a big batch trickling in through
+    // realtime one message at a time), is a bulk load: the rows appear at once, as before
+    if (added.length === 0 || added.length + arrivalRef.size > ARRIVAL_MAX) return;
+    if (prefersReducedMotion() || !arrivalRef.isVisible()) return;
+    // the header of a priority group that did not exist before eases in with its first row (else it
+    // would pop in at full height while the row is still closed)
+    arrivalRef.begin(added, [...groups].filter((g) => !prev.groups.has(g)));
+  });
+  useEffect(() => () => arrivalRef.dispose(), [arrivalRef]);
+
   const handleItemClick = (taskId: string) => {
+    // a click on an arriving row: it keeps easing from where it is (no one-frame snap)
+    arrivalRef.settle(taskId);
     if (foldMotion && !isMobile) foldCtl.capture(taskId);
     onTaskClick(taskId);
   };
@@ -286,6 +336,7 @@ export const DraggableTaskList = ({
   };
 
   const handleDragStart = (event: DragStartEvent) => {
+    arrivalRef.finishAll();
     setActiveId(event.active.id as string);
   };
 
@@ -402,7 +453,27 @@ export const DraggableTaskList = ({
         {/* Derived during render, never patched by an effect: while reorder mode
             is on the list is unselectable, so iOS cannot raise its selection
             loupe/highlight over the rows mid-drag. */}
-        <div ref={listRef} className={`flex flex-col gap-1${isReorderMode ? ' lg-reorder-lock' : ''}`}>
+        <div
+          ref={listRef}
+          className={`flex flex-col gap-1${isReorderMode ? ' lg-reorder-lock' : ''}`}
+          onPointerDownCapture={(e) => {
+            // A press on a row that is still easing in: the row holds still for the gesture, so the
+            // press, the release and the click that follows all hit the same element (the card's press
+            // guards compare them). A click takes the row over at full size (handleItemClick); a
+            // press that never becomes a click lets it carry on after 0.7 s.
+            if (!arrivalRef.running) return;
+            const id = (e.target as HTMLElement | null)?.closest?.('[data-task-card]')?.getAttribute('data-task-id');
+            if (!id || !arrivalRef.has(id)) return;
+            const token = arrivalRef.freeze(id);
+            window.setTimeout(() => arrivalRef.thaw(id, token), 700);
+          }}
+          onPointerUpCapture={(e) => {
+            // release without a click: the rest eases in (a click calls finish() first and wins)
+            if (!arrivalRef.running) return;
+            const id = (e.target as HTMLElement | null)?.closest?.('[data-task-card]')?.getAttribute('data-task-id');
+            if (id && arrivalRef.has(id)) window.setTimeout(() => arrivalRef.thaw(id), 100);
+          }}
+        >
           {PRIORITY_ORDER.map((priority) => {
             const tasksInGroup = groupedTasks[priority];
             if (tasksInGroup.length === 0) return null;
@@ -411,7 +482,7 @@ export const DraggableTaskList = ({
 
             return (
               <div key={priority}>
-                <div className="flex items-center gap-2.5 py-1.5 px-2 lg-phead">
+                <div className="flex items-center gap-2.5 py-1.5 px-2 lg-phead" data-prio-head={priority}>
                   <div className={`text-[11px] font-extrabold uppercase tracking-[.12em] ${color} lg-prio-${priority}`}>
                     {label}
                   </div>
@@ -424,8 +495,8 @@ export const DraggableTaskList = ({
                       key={task.id}
                       task={task}
                       onUpdate={onUpdate}
-                      onEditTask={onEditTask}
-                      onViewTask={onViewTask}
+                      onEditTask={onEditTask ? (t) => { arrivalRef.settle(t.id); onEditTask(t); } : undefined}
+                      onViewTask={onViewTask ? (t) => { arrivalRef.settle(t.id); onViewTask(t); } : undefined}
                       onEditTaskImages={onEditTaskImages}
                       onEditTaskDates={onEditTaskDates}
                       onAssignTask={onAssignTask}

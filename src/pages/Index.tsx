@@ -354,6 +354,11 @@ const Index = () => {
   const [loadFailed, setLoadFailed] = useState(false);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
   const allTasksRef = useRef<Task[]>([]);
+  // Arrival motion (Stage 5.1): true for the ONE commit that follows a whole-list apply (cache,
+  // refetch, completed hydration). The lists read it in their layout effect and never animate that
+  // commit; this layout effect (a parent's runs after its children's) clears it again.
+  const bulkTasksRef = useRef(false);
+  useLayoutEffect(() => { bulkTasksRef.current = false; });
   useEffect(() => { allTasksRef.current = allTasks; }, [allTasks]);
   // Active-project list ref, read by the shared-cache subscription below (its
   // empty-read guard needs the latest list without re-subscribing on every change).
@@ -490,6 +495,9 @@ const Index = () => {
     // Active-only: the state every selector, list, Gantt and the drawer's own
     // fetch read. Archived projects are excluded HERE, the single choke point —
     // see isProjectArchived in appDataFetchers.
+    // Arrival motion: a project-list apply can change which tasks a list shows (sub-project roll-up,
+    // isTaskProjectActive), so rows entering that way are a scope change, never an arrival.
+    bulkTasksRef.current = true;
     setProjects(rows.filter((p: RawProjectRow) => !isProjectArchived(p)).map(toProject));
     // Archived included: TimeTrackingChart alone reads this, so its per-project
     // name/color lookup never drops an archived project's total into "Unassigned".
@@ -533,6 +541,7 @@ const Index = () => {
         try { localStorage.setItem(`focusos-open-count-${user.id}`, String(openTasks.length)); } catch { /* no-op */ }
       }
     }
+    bulkTasksRef.current = true;
     setAllTasks([...openTasks, ...keptCompleted]);
   }, [transformDbTask, user]);
 
@@ -719,6 +728,7 @@ const Index = () => {
     try {
       const rows = await fetchCompletedTasksShared(queryClient, user.id, { fresh: opts?.fresh });
       if (!rows.length) return;
+      bulkTasksRef.current = true;
       setAllTasks(prev => {
         const byId = new Map(prev.map(t => [t.id, t] as const));
         for (const raw of rows) {
@@ -2763,6 +2773,13 @@ https://www.skyscanner.com`,
     sharedRecipients: senderSharedMap[t.id] || undefined,
   }));
 
+  // Arrival motion (Stage 5.1): on only for the visible open tab, once the first load has finished.
+  // The key is the list's identity; any change of it is a switch, never an arrival.
+  const arrivalReady = initialLoadComplete && fullDataLoaded && !loadFailed;
+  const arrivalFor = (tab: 'all' | 'todo' | 'in-progress') => arrivalReady && activeTab === tab
+    ? { key: `${selectedProjectId ?? ''}|${selectedSpecialList ?? ''}|${searchQuery}|${tab}|${viewMode}|${globalCardView}`, bulkRef: bulkTasksRef }
+    : undefined;
+
   // ---- Mobile one-bar derived values. All computed DURING render from the same
   // state the desktop chrome reads, using the SAME count expressions as the
   // lg-tabs triggers — nothing is corrected after paint. ----
@@ -3710,6 +3727,7 @@ https://www.skyscanner.com`,
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
                   foldMotion={activeTab === 'all'}
+                  arrival={arrivalFor('all')}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>
@@ -3734,6 +3752,7 @@ https://www.skyscanner.com`,
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
                   foldMotion={activeTab === 'todo'}
+                  arrival={arrivalFor('todo')}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>
@@ -3758,6 +3777,7 @@ https://www.skyscanner.com`,
                   isReorderMode={isReorderMode}
                   imageDropTaskId={imageDropTaskId}
                   foldMotion={activeTab === 'in-progress'}
+                  arrival={arrivalFor('in-progress')}
                   onImageDrop={handleImageDrop}
                 />
               </TabsContent>

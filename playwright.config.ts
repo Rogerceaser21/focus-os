@@ -34,7 +34,7 @@ export default defineConfig({
     { name: 'mobile-touch', testIgnore: /desktop-.*\.spec\.ts/ },
     {
       name: 'desktop-mouse',
-      testMatch: /desktop-.*\.spec\.ts/,
+      testMatch: /(desktop-.*|task-arrival-motion)\.spec\.ts/,
       use: { viewport: { width: 1512, height: 982 }, hasTouch: false, isMobile: false },
     },
   ],
