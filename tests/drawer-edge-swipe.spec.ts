@@ -1,7 +1,14 @@
-// EDGE SWIPE OPENS PROJECTS (2026-12-05). Igor: "I want to be able to swipe from the left for the
-// projects ... rather than just clicking on projects on the left-hand side." On a phone (below 768 px,
-// touch only) a finger drag that starts at the left edge of the screen and moves right pulls the
-// Projects panel out, tracking the finger; let go past about a third, or flick, and it opens.
+// EDGE SWIPE OPENS PROJECTS (2026-12-05), reworked 2026-12-06 into a GESTURE. Igor (5 Dec): "I want to
+// be able to swipe from the left for the projects". Igor (6 Dec): "The jitter happens because it
+// follows my thumb as I move it across rather than it just being a gesture that opens and closes it at
+// our pre conceived pace". On a phone (below 768 px, touch only) a swipe that starts at the left edge
+// of the screen and is RECOGNISED (30 px mostly rightward, or a flick faster than 0.5 px/ms over at
+// least 15 px) triggers the same open the Projects button does: the panel plays its own CSS open
+// transition (380 ms) from fully closed, and never moves with the finger, before or after. A leftward
+// swipe on the open panel, recognised the same way, triggers the overlay tap's close (260 ms).
+// Width: both gestures live below 768 px only. At 768 px and wider (an iPad upright, about 820 px) a
+// touch on the open overlay drawer still gets the OLD grab-and-throw, unchanged (fix round 2: the brief
+// says 768 px and wider must not change, and no ruling extends the gesture there). Mouse unchanged.
 //
 // Real demo account, real backend, real touch drags through CDP Input.dispatchTouchEvent (the browser
 // then makes real pointer events, pointercancel included). Seeds one zz project with zz tasks, deletes
@@ -91,41 +98,175 @@ const touchDrag = async (page: Page, from: Pt, to: Pt, steps = 14, stepMs = 16, 
   }
 };
 
-/** Record, on every touchmove after the swipe claimed the panel, the finger's x (field dx) and the panel's right edge. */
-const startSampler = (page: Page) => page.evaluate((sel) => {
-  const w = window as unknown as { __sw: { dx: number; right: number }[]; __swStart: number | null; __swMut: string[]; __swAnim: string[] };
-  w.__sw = []; w.__swStart = null; w.__swMut = []; w.__swAnim = [];
-  const onStart = (e: TouchEvent) => { w.__swStart = e.touches[0]?.clientX ?? null; };
-  const onMove = (e: TouchEvent) => {
-    const panel = document.querySelector(sel) as HTMLElement | null;
-    if (!panel || !panel.hasAttribute('data-dragging') || w.__swStart === null) return;
-    w.__sw.push({ dx: e.touches[0].clientX, right: panel.getBoundingClientRect().right });
-  };
-  window.addEventListener('touchstart', onStart, { passive: true });
-  window.addEventListener('touchmove', onMove, { passive: true });
-  // white-flash law check: element nodes added/removed anywhere, and animations/transitions that start,
-  // while the finger is down
-  let down = false;
-  window.addEventListener('touchstart', () => { down = true; }, { passive: true, capture: true });
-  window.addEventListener('touchend', () => { down = false; }, { passive: true, capture: true });
-  window.addEventListener('touchcancel', () => { down = false; }, { passive: true, capture: true });
-  const mo = new MutationObserver((recs) => {
-    if (!down) return;
-    for (const r of recs) {
-      r.addedNodes.forEach((n) => { if (n.nodeType === 1) w.__swMut.push(`+${(n as Element).tagName}.${(n as Element).className}`); });
-      r.removedNodes.forEach((n) => { if (n.nodeType === 1) w.__swMut.push(`-${(n as Element).tagName}.${(n as Element).className}`); });
+/** A real touch path through several points: start at the first, `stepsPerLeg` moves per leg, optional hold, end. */
+const touchPath = async (page: Page, pts: Pt[], stepsPerLeg = 10, stepMs = 16, opts: { holdMs?: number; holdAt?: number; end?: 'end' | 'cancel' | 'second-finger' } = {}) => {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pts[0].x, y: pts[0].y }] });
+    let last = pts[0];
+    for (let leg = 1; leg < pts.length; leg++) {
+      const a = pts[leg - 1]; const b = pts[leg];
+      for (let i = 1; i <= stepsPerLeg; i++) {
+        last = { x: a.x + ((b.x - a.x) * i) / stepsPerLeg, y: a.y + ((b.y - a.y) * i) / stepsPerLeg };
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [last] });
+        if (stepMs) await page.waitForTimeout(stepMs);
+      }
+      if (opts.holdMs && opts.holdAt === leg) await page.waitForTimeout(opts.holdMs);
     }
-  });
-  mo.observe(document.documentElement, { childList: true, subtree: true });
-  const anim = (e: Event) => { if (down) w.__swAnim.push(`${e.type} ${(e.target as Element).tagName}.${String((e.target as Element).className).split(' ').slice(0, 3).join('.')}`); };
-  document.addEventListener('transitionstart', anim, true);
-  document.addEventListener('animationstart', anim, true);
-}, PANEL);
+    if (opts.holdMs && opts.holdAt === undefined) await page.waitForTimeout(opts.holdMs);
+    if (opts.end === 'cancel') {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    } else if (opts.end === 'second-finger') {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [last, { x: 300, y: 300 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: last.x + 30, y: last.y }, { x: 310, y: 300 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+  } finally {
+    await cdp.detach();
+  }
+};
 
-const samples = (page: Page) => page.evaluate(() => {
-  const w = window as unknown as { __sw: { dx: number; right: number }[]; __swMut: string[]; __swAnim: string[] };
-  return { sw: w.__sw, mut: w.__swMut, anim: w.__swAnim };
-});
+// ---------- per-frame recorder ----------
+// Every animation frame: the panel's COMPUTED translateX (what is on screen), its inline transform and
+// data-dragging. Plus: every touchmove (x, y, when), every data-state flip of the panel, every inline
+// style / data-dragging write on it, element nodes added or removed anywhere, and transitions that
+// start on the panel. All times are performance.now() in the page.
+type Frame = { t: number; x: number; inline: string; dragging: boolean; state: string | null };
+type Rec = {
+  fr: Frame[]; st: { t: number; x: number; y: number }[]; mv: { t: number; x: number; y: number }[]; flips: { t: number; state: string | null }[];
+  attr: string[]; mut: { t: number; d: string; drawer: boolean }[]; trans: { t: number; d: string }[];
+  samePanel: boolean; sameOverlay: boolean;
+};
+
+const startRec = (page: Page) => page.evaluate(({ sel, ov }) => {
+  type W = { __rec: Omit<Rec, 'samePanel' | 'sameOverlay'>; __recOn?: boolean; __recPanel: HTMLElement; __recOverlay: Element | null };
+  const w = window as unknown as W;
+  w.__rec = { fr: [], st: [], mv: [], flips: [], attr: [], mut: [], trans: [] };
+  if (w.__recOn) return;
+  w.__recOn = true;
+  const panel = document.querySelector(sel) as HTMLElement;
+  w.__recPanel = panel;
+  w.__recOverlay = document.querySelector(ov);
+  const tick = () => {
+    const tr = getComputedStyle(panel).transform;
+    const x = tr && tr !== 'none' ? new DOMMatrixReadOnly(tr).m41 : 0;
+    w.__rec.fr.push({ t: performance.now(), x, inline: panel.style.transform, dragging: panel.hasAttribute('data-dragging'), state: panel.getAttribute('data-state') });
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  // Touch times are the events' own timeStamp (the clock the page's recogniser reads), which shares
+  // performance.now()'s time origin with the frames.
+  window.addEventListener('touchstart', (e) => { const t = e.touches[0]; if (t && e.touches.length === 1) w.__rec.st.push({ t: e.timeStamp, x: t.clientX, y: t.clientY }); }, { passive: true, capture: true });
+  window.addEventListener('touchmove', (e) => { const t = e.touches[0]; if (t) w.__rec.mv.push({ t: e.timeStamp, x: t.clientX, y: t.clientY }); }, { passive: true, capture: true });
+  new MutationObserver((recs) => {
+    const now = performance.now();
+    for (const r of recs) {
+      if (r.attributeName === 'data-state') w.__rec.flips.push({ t: now, state: panel.getAttribute('data-state') });
+      else w.__rec.attr.push(`${r.attributeName}=${panel.getAttribute(r.attributeName ?? '')}`);
+    }
+  }).observe(panel, { attributes: true, attributeFilter: ['data-state', 'style', 'data-dragging'] });
+  new MutationObserver((recs) => {
+    const now = performance.now();
+    const ov = w.__recOverlay;
+    for (const r of recs) {
+      // drawer: the change is the panel or the overlay themselves, contains them, or happens inside them
+      const touches = (n: Node) => n === panel || n === ov || n.contains(panel) || (!!ov && n.contains(ov));
+      const inside = panel.contains(r.target) || (!!ov && ov.contains(r.target));
+      r.addedNodes.forEach((n) => { if (n.nodeType === 1) w.__rec.mut.push({ t: now, drawer: inside || touches(n), d: `+${(n as Element).tagName}.${String((n as Element).className).split(' ')[0]}` }); });
+      r.removedNodes.forEach((n) => { if (n.nodeType === 1) w.__rec.mut.push({ t: now, drawer: inside || touches(n), d: `-${(n as Element).tagName}.${String((n as Element).className).split(' ')[0]}` }); });
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('transitionstart', (e) => { if (e.target === panel) w.__rec.trans.push({ t: performance.now(), d: (e as TransitionEvent).propertyName }); }, true);
+}, { sel: PANEL, ov: OVERLAY });
+
+const readRec = (page: Page): Promise<Rec> => page.evaluate(({ sel, ov }) => {
+  const w = window as unknown as { __rec: Omit<Rec, 'samePanel' | 'sameOverlay'>; __recPanel: Element; __recOverlay: Element | null };
+  return { ...w.__rec, samePanel: w.__recPanel === document.querySelector(sel) && w.__recPanel.isConnected, sameOverlay: w.__recOverlay === document.querySelector(ov) && !!w.__recOverlay?.isConnected };
+}, { sel: PANEL, ov: OVERLAY });
+
+type Motion = { x0: number; x1: number; start: number; end: number; dur: number; between: number; backwards: number; curve: { tau: number; x: number }[] };
+/** The one run of motion in the frames: from the last frame at rest to the first frame at the final value. */
+const motionOf = (fr: Frame[]): Motion | null => {
+  if (fr.length < 3) return null;
+  const x0 = fr[0].x; const x1 = fr[fr.length - 1].x;
+  const s = fr.findIndex((f) => Math.abs(f.x - x0) > 0.1);
+  let e = -1;
+  for (let i = fr.length - 1; i >= 0; i--) if (Math.abs(fr[i].x - x1) > 0.1) { e = i; break; }
+  if (s < 1 || e < s || e + 1 >= fr.length) return null;
+  const start = (fr[s - 1].t + fr[s].t) / 2; const end = (fr[e].t + fr[e + 1].t) / 2;
+  const dir = Math.sign(x1 - x0);
+  let backwards = 0;
+  for (let i = s; i <= e + 1; i++) if ((fr[i].x - fr[i - 1].x) * dir < -0.1) backwards++;
+  const between = fr.slice(s, e + 1).filter((f) => Math.abs(f.x - x0) > 0.1 && Math.abs(f.x - x1) > 0.1).length;
+  return { x0, x1, start, end, dur: end - start, between, backwards, curve: fr.slice(s - 1, e + 2).map((f) => ({ tau: f.t - start, x: f.x })) };
+};
+/** Largest gap between two motion curves at the same time since their own start. */
+const curveGap = (a: Motion, b: Motion) => {
+  const at = (m: Motion, tau: number) => {
+    const c = m.curve;
+    if (tau <= c[0].tau) return c[0].x;
+    for (let i = 1; i < c.length; i++) if (c[i].tau >= tau) {
+      const k = (tau - c[i - 1].tau) / Math.max(1e-6, c[i].tau - c[i - 1].tau);
+      return c[i - 1].x + k * (c[i].x - c[i - 1].x);
+    }
+    return c[c.length - 1].x;
+  };
+  let worst = 0;
+  for (const p of a.curve) if (p.tau >= 0 && p.tau <= Math.min(a.dur, b.dur)) worst = Math.max(worst, Math.abs(p.x - at(b, p.tau)));
+  return worst;
+};
+const fmt = (m: Motion | null) => (m ? `x ${m.x0.toFixed(1)} -> ${m.x1.toFixed(1)} over ${m.dur.toFixed(0)} ms, ${m.between} in-between frames, ${m.backwards} backward steps` : 'NO MOTION');
+
+/**
+ * The moment the page must recognise the swipe, worked out from the recorded moves with the page's own
+ * rule: 30 px of travel in the swipe direction (more sideways than vertical), or a flick of at least
+ * 15 px faster than 0.5 px/ms over the last 100 ms.
+ */
+const recognitionMove = (mv: Rec['mv'], dir: 1 | -1, startX: number, startY: number, startT: number) => {
+  const hist = [{ x: startX, t: startT }];
+  for (const q of mv) {
+    hist.push({ x: q.x, t: q.t });
+    const travel = (q.x - startX) * dir;
+    if (travel < 15 || travel <= Math.abs(q.y - startY)) continue;
+    if (travel >= 30) return q;
+    const ref = hist.find((h) => q.t - h.t <= 100) ?? q;
+    if (((q.x - ref.x) / Math.max(1, q.t - ref.t)) * dir > 0.5) return q;
+  }
+  return undefined;
+};
+
+/**
+ * The no-follow + pace checks for one recorded gesture. Every frame before the finger has travelled
+ * 15 px (the floor: under it nothing may ever happen) must sit at rest, and the motion must start at the
+ * recognition move (the page's own rule replayed on the recorded moves) and run at the CSS pace.
+ */
+const expectGesture = (r: Rec, what: string, o: { dir: 1 | -1; startX: number; startY: number; minMs: number; maxMs: number }) => {
+  const m = motionOf(r.fr);
+  expect(r.st.length, `${what}: one touchstart recorded`).toBe(1);
+  const recogMove = recognitionMove(r.mv, o.dir, r.st[0].x, r.st[0].y, r.st[0].t);
+  const floorMove = r.mv.find((q) => (q.x - o.startX) * o.dir >= 15);
+  const beforeFloor = floorMove ? r.fr.filter((f) => f.t < floorMove.t) : [];
+  const movedEarly = beforeFloor.filter((f) => Math.abs(f.x - r.fr[0].x) > 0.1);
+  const inlines = r.fr.filter((f) => f.inline !== '' || f.dragging).length;
+  const attrBad = r.attr.filter((a) => a.includes('transform') || a.startsWith('data-dragging'));
+  console.log(`[${what}] ${fmt(m)}; frames before the 15 px floor ${beforeFloor.length} (moved: ${movedEarly.length}); 15 px move t=${floorMove?.t.toFixed(0)}, recognition move t=${recogMove?.t.toFixed(0)} (travel ${recogMove ? ((recogMove.x - o.startX) * o.dir).toFixed(0) : '?'} px), motion start t=${m?.start.toFixed(0)}; frames with inline/data-dragging ${inlines}; style/dragging writes ${JSON.stringify(attrBad)}; flips ${r.flips.map((f) => f.state).join(',')}`);
+  expect(m, `${what}: the panel moved`).not.toBeNull();
+  expect(recogMove, `${what}: the finger reached the recognition point`).toBeTruthy();
+  expect(beforeFloor.length, `${what}: frames were sampled before the 15 px floor`).toBeGreaterThan(0);
+  expect(movedEarly.length, `${what}: the panel did not move before the finger travelled 15 px`).toBe(0);
+  expect(inlines, `${what}: no frame carried an inline transform or data-dragging`).toBe(0);
+  expect(attrBad, `${what}: no inline transform or data-dragging was ever written`).toEqual([]);
+  expect(m!.start, `${what}: the motion starts at recognition, not before`).toBeGreaterThanOrEqual(recogMove!.t - 50);
+  expect(m!.start - recogMove!.t, `${what}: the motion starts within 150 ms of recognition`).toBeLessThanOrEqual(150);
+  expect(m!.dur, `${what}: duration ${m!.dur.toFixed(0)} ms`).toBeGreaterThanOrEqual(o.minMs);
+  expect(m!.dur, `${what}: duration ${m!.dur.toFixed(0)} ms`).toBeLessThanOrEqual(o.maxMs);
+  expect(m!.between, `${what}: at least 5 in-between positions`).toBeGreaterThanOrEqual(5);
+  expect(m!.backwards, `${what}: the panel only ever moves one way`).toBe(0);
+  expect(r.flips.length, `${what}: exactly one open/close per touch`).toBe(1);
+  return m!;
+};
 
 const panelState = (page: Page) => page.locator(PANEL).first().getAttribute('data-state');
 
@@ -173,38 +314,82 @@ const gotoMeetings = async (page: Page) => {
 };
 
 const MID = 422;
+const OPEN_MS = { minMs: 300, maxMs: 500 }; // the Projects button's own 380 ms open
+const CLOSE_MS = { minMs: 200, maxMs: 350 }; // the overlay tap's own 260 ms close
+const expectRestPositions = (m: Motion, what: string, opening: boolean) => {
+  // closed = translateX(-100% - 60px) = -340 px; open = 0
+  const [from, to] = opening ? [m.x0, m.x1] : [m.x1, m.x0];
+  expect(from, `${what}: closed position`).toBeLessThanOrEqual(-300);
+  expect(Math.abs(to), `${what}: open position`).toBeLessThanOrEqual(0.5);
+};
 
-// ---------- (1) the swipe opens the drawer ----------
+// ---------- (1) the swipe opens the drawer: a gesture at the button's pace, never following the finger ----------
 test.describe('(1) edge swipe opens Projects', () => {
   for (const [name, go] of [['/app', gotoApp], ['/home', gotoHome], ['/meetings', gotoMeetings]] as const) {
-    test(`${name}: drag x=4 -> 220 opens, panel right edge stays under the finger within 8 px (starts 4, 1, zone limit), no nodes added or removed`, async ({ page }) => {
+    test(`${name}: swipe x=4 -> 220 opens at the button's pace; the panel never follows the finger (starts 4, 1, zone limit); nothing created or destroyed before recognition`, async ({ page }) => {
       await go(page);
-      await startSampler(page);
-      await touchDrag(page, { x: 4, y: MID }, { x: 220, y: MID }, 18, 16);
-      const r = await samples(page);
-      console.log(`[${name}] tracked moves after claim: ${r.sw.length}; worst |right-fingerX| = ${r.sw.length ? Math.max(...r.sw.map((q) => Math.abs(q.right - q.dx))).toFixed(1) : 'n/a'}; nodes +/- during gesture: ${r.mut.length}; animations started during gesture: ${r.anim.length} ${r.anim.slice(0, 5).join(' | ')}`);
-      expect(r.sw.length, 'the swipe claimed the panel and moved it').toBeGreaterThanOrEqual(10);
-      for (const q of r.sw) expect(Math.abs(q.right - q.dx), `right edge ${q.right.toFixed(1)} vs finger x ${q.dx.toFixed(1)}`).toBeLessThanOrEqual(8);
-      expect(r.mut, 'no element created or destroyed while the finger is down').toEqual([]);
-      expect(r.anim.filter((a) => a.includes('lg-side')), 'no transition/animation starts on the panel while the finger is down').toEqual([]);
-      await expectOpen(page, `${name} swipe`);
-      await closeByOverlay(page);
-      await expectClosedClean(page, `${name} after overlay close`);
-      // Same check from the very edge and from the outer limit of the start zone: the edge must sit
-      // under the finger (its x), never trail it by the start offset (skeptic round 1).
-      for (const sx of [1, EDGE_LIMIT]) {
-        await startSampler(page);
+      for (const sx of [4, 1, EDGE_LIMIT]) {
+        await startRec(page);
         await touchDrag(page, { x: sx, y: MID }, { x: 220, y: MID }, 18, 16);
-        const q2 = await samples(page);
-        console.log(`[${name}] start x=${sx}: tracked moves ${q2.sw.length}; worst |right-fingerX| = ${q2.sw.length ? Math.max(...q2.sw.map((q) => Math.abs(q.right - q.dx))).toFixed(1) : 'n/a'}`);
-        expect(q2.sw.length, `start x=${sx}: the swipe claimed the panel`).toBeGreaterThanOrEqual(10);
-        for (const q of q2.sw) expect(Math.abs(q.right - q.dx), `start x=${sx}: right edge ${q.right.toFixed(1)} vs finger x ${q.dx.toFixed(1)}`).toBeLessThanOrEqual(8);
+        await page.waitForTimeout(700);
+        const r = await readRec(page);
+        const m = expectGesture(r, `${name} start x=${sx}`, { dir: 1, startX: sx, startY: MID, ...OPEN_MS });
+        expectRestPositions(m, `${name} start x=${sx}`, true);
+        const recogT = recognitionMove(r.mv, 1, r.st[0].x, r.st[0].y, r.st[0].t)!.t;
+        const earlyMut = r.mut.filter((q) => q.t < recogT && q.drawer).map((q) => q.d);
+        const panelTrans = r.trans.filter((q) => q.d === 'transform');
+        console.log(`[${name} start x=${sx}] drawer nodes +/- before recognition ${earlyMut.length}; all nodes +/- during the run ${r.mut.length} (${r.mut.slice(0, 6).map((q) => `${q.d}${q.drawer ? ' [drawer]' : ''} @${(q.t - recogT).toFixed(0)}ms`).join(' | ')}); panel transform transitions started ${panelTrans.length}`);
+        // White-flash law: nothing is created or destroyed by the gesture itself, and the panel and the
+        // overlay are the same, already-rastered elements throughout (what mounts inside the panel when
+        // it opens mounts exactly as it does for the Projects button).
+        expect(earlyMut, 'no drawer element created or destroyed before the swipe was recognised').toEqual([]);
+        expect(r.samePanel && r.sameOverlay, 'the panel and the overlay are the same elements (never re-created)').toBe(true);
+        // The one transition that starts on the panel is its own CSS open, at recognition.
+        expect(panelTrans.length, 'exactly one transform transition starts on the panel (its own open)').toBe(1);
+        expect(panelTrans[0].t, 'it starts at recognition').toBeGreaterThanOrEqual(recogT - 50);
         await expectOpen(page, `${name} swipe from x=${sx}`);
         await closeByOverlay(page);
         await expectClosedClean(page, `${name} after overlay close (start x=${sx})`);
       }
     });
   }
+
+  test('/app: the open plays at the Projects button\'s own pace whatever the thumb does after recognition (keeps going, holds still, goes back left)', async ({ page }) => {
+    await gotoApp(page);
+    const dockBtn = page.locator('div.fixed.bottom-0 button').first();
+    const db = (await dockBtn.boundingBox())!;
+    await startRec(page);
+    await page.touchscreen.tap(db.x + db.width / 2, db.y + db.height / 2);
+    await page.waitForTimeout(800);
+    const rb = await readRec(page);
+    const button = motionOf(rb.fr);
+    console.log(`[pace] Projects button open: ${fmt(button)}`);
+    expect(button, 'the button open moved the panel').not.toBeNull();
+    expectRestPositions(button!, 'button open', true);
+    await closeByOverlay(page);
+    await expectClosedClean(page, 'after the button open');
+    const variants: [string, Pt[], { holdMs?: number; holdAt?: number }][] = [
+      ['keeps going to x=300', [{ x: 4, y: MID }, { x: 300, y: MID }], {}],
+      ['stops at x=50 and holds 700 ms', [{ x: 4, y: MID }, { x: 50, y: MID }], { holdMs: 700, holdAt: 1 }],
+      ['goes right 60 px then back left to x=8', [{ x: 4, y: MID }, { x: 64, y: MID }, { x: 8, y: MID }], {}],
+    ];
+    for (const [label, pts, opts] of variants) {
+      await startRec(page);
+      await touchPath(page, pts, 10, 16, opts);
+      await page.waitForTimeout(700);
+      const r = await readRec(page);
+      const m = expectGesture(r, `pace: ${label}`, { dir: 1, startX: 4, startY: MID, ...OPEN_MS });
+      expectRestPositions(m, `pace: ${label}`, true);
+      const gap = curveGap(m, button!);
+      console.log(`[pace] ${label}: duration ${m.dur.toFixed(0)} ms vs button ${button!.dur.toFixed(0)} ms; worst gap to the button's curve ${gap.toFixed(1)} px; flips ${r.flips.map((f) => f.state).join(',')}`);
+      expect(Math.abs(m.dur - button!.dur), `${label}: same duration as the button open (within 80 ms)`).toBeLessThanOrEqual(80);
+      expect(gap, `${label}: same curve as the button open (within a quarter of the travel)`).toBeLessThanOrEqual(85);
+      expect(r.flips.map((f) => f.state), `${label}: opened once, never closed`).toEqual(['open']);
+      await expectOpen(page, `pace: ${label}`);
+      await closeByOverlay(page);
+      await expectClosedClean(page, `after pace: ${label}`);
+    }
+  });
 
   test('/app: start x=1 opens; start at the outer limit of the zone opens; just outside it does not', async ({ page }) => {
     await gotoApp(page);
@@ -234,18 +419,63 @@ test.describe('(1) edge swipe opens Projects', () => {
     await expectOpen(page, 'flick');
   });
 
-  test('/app: a slow 40 px drag then release stays closed, nothing left behind, next tap under the path works at once', async ({ page }) => {
+  test('/app: thresholds. 12 px fast never opens (the browser may treat it as a tap); 20 px faster than 0.5 px/ms opens; slow 40 px opens; a slow vertical move does nothing', async ({ page }) => {
+    const logEvents = () => page.evaluate(() => {
+      const w = window as unknown as { __ft: string[] };
+      w.__ft = [];
+      document.addEventListener('touchstart', (e) => w.__ft.push(`start ${e.timeStamp.toFixed(1)} x${e.touches[0]?.clientX}`), { capture: true });
+      document.addEventListener('touchmove', (e) => w.__ft.push(`move ${e.timeStamp.toFixed(1)} x${e.touches[0]?.clientX} cancelable=${e.cancelable}`), { capture: true });
+      document.addEventListener('click', (e) => w.__ft.push(`CLICK on ${(e.target as Element).tagName}.${String((e.target as Element).className).split(' ')[0]}`), { capture: true });
+    });
+    const events = async () => (await page.evaluate(() => (window as unknown as { __ft: string[] }).__ft)).join(' | ');
+    // each case starts on a fresh page
+    // 12 px in 3 moves 4 ms apart (1 px/ms): under the 15 px floor the gesture never fires. (Chromium
+    // delivers no touchmove inside its 15 px touch slop, so here the browser treats the touch as a tap
+    // on whatever is under it; that tap is the browser's, logged, not asserted.)
     await gotoApp(page);
-    await touchDrag(page, { x: 4, y: MID }, { x: 44, y: MID }, 10, 60, { holdMs: 300 });
-    await expectClosedClean(page, 'slow 40 px');
+    const url0 = page.url();
+    await logEvents();
+    await startRec(page);
+    await touchDrag(page, { x: 4, y: MID }, { x: 16, y: MID }, 3, 4, { stampEvents: true });
+    await expectClosedClean(page, '12 px fast swipe');
+    const ev12 = await events();
+    console.log(`[12 px] events: ${ev12}; url ${page.url() === url0 ? 'unchanged' : page.url()}; read view ${await readSheet(page).isVisible()}`);
+    expect((await readRec(page)).flips, '12 px: no data-state change at all').toEqual([]);
+    // 20 px in 2 moves 16 ms apart (0.625 px/ms): a flick, opens
+    await gotoApp(page);
+    await logEvents();
+    await touchDrag(page, { x: 4, y: MID }, { x: 24, y: MID }, 2, 16, { stampEvents: true });
+    console.log(`[20 px flick] events: ${await events()}`);
+    await expectOpen(page, '20 px flick');
+    // 40 px slowly (10 moves 60 ms apart, 0.07 px/ms): past the 30 px travel, opens
+    await gotoApp(page);
+    await logEvents();
+    await touchDrag(page, { x: 4, y: MID }, { x: 44, y: MID }, 10, 60, { stampEvents: true });
+    console.log(`[slow 40 px] events: ${await events()}`);
+    await expectOpen(page, 'slow 40 px');
+    // a slow vertical move starting in the zone
+    await gotoApp(page);
+    await startRec(page);
+    await touchDrag(page, { x: 6, y: 300 }, { x: 14, y: 560 }, 12, 40, { stampEvents: true });
+    await expectClosedClean(page, 'slow vertical move');
+    expect((await readRec(page)).flips, 'vertical: no data-state change at all').toEqual([]);
+  });
+
+  test('/app: a slow 25 px drag (under the 30 px travel) then release stays closed, nothing left behind, next tap under the path works at once', async ({ page }) => {
+    await gotoApp(page);
+    await startRec(page);
+    await touchDrag(page, { x: 4, y: MID }, { x: 29, y: MID }, 10, 60, { holdMs: 300, stampEvents: true });
+    await expectClosedClean(page, 'slow 25 px');
+    const r = await readRec(page);
+    expect(r.flips, 'slow 25 px: no data-state change').toEqual([]);
+    expect(r.fr.filter((f) => Math.abs(f.x - r.fr[0].x) > 0.1).length, 'slow 25 px: the panel never moved').toBe(0);
     const hits = await page.evaluate(({ y }) => [4, 14, 24, 34, 44].map((x) => {
       const el = document.elementFromPoint(x, y);
       return el ? `${el.tagName}.${String(el.className).split(' ')[0]}${el.closest('.lg-side,.lg-side-overlay') ? ' DRAWER' : ''}` : 'null';
     }), { y: MID });
     console.log(`[slow] elementFromPoint along the path: ${hits.join(' | ')}`);
     for (const h of hits) expect(h, 'nothing of the drawer sits on the path').not.toContain('DRAWER');
-    // the next tap on a task card under the path opens the read view at once
-    // the task title the finger's path crossed (the card at y=MID)
+    // the next tap on the task card the finger's path crossed (the card at y=MID) opens the read view at once
     const tb = await page.evaluate((y) => {
       const card = document.elementFromPoint(200, y)?.closest('[data-task-card]');
       const h = card?.querySelector('h3');
@@ -258,12 +488,25 @@ test.describe('(1) edge swipe opens Projects', () => {
     await expect(readSheet(page), 'the next tap works at once').toBeVisible({ timeout: 3000 });
   });
 
-  test('/app: a cancelled swipe (touchcancel) and a second finger both leave the panel fully closed', async ({ page }) => {
+  test('/app: touchcancel or a second finger BEFORE recognition leaves it closed; AFTER recognition the open plays on, once', async ({ page }) => {
     await gotoApp(page);
-    await touchDrag(page, { x: 4, y: MID }, { x: 150, y: MID }, 10, 16, { end: 'cancel' });
-    await expectClosedClean(page, 'touchcancel');
-    await touchDrag(page, { x: 4, y: MID }, { x: 150, y: MID }, 10, 16, { end: 'second-finger' });
-    await expectClosedClean(page, 'second finger');
+    // before: 4 -> 24 px slowly, then cancel / second finger
+    await touchPath(page, [{ x: 4, y: MID }, { x: 24, y: MID }], 10, 40, { end: 'cancel' });
+    await expectClosedClean(page, 'touchcancel before recognition');
+    await touchPath(page, [{ x: 4, y: MID }, { x: 24, y: MID }], 10, 40, { end: 'second-finger' });
+    await expectClosedClean(page, 'second finger before recognition');
+    // after: 4 -> 150 px, then cancel / second finger
+    for (const end of ['cancel', 'second-finger'] as const) {
+      await startRec(page);
+      await touchPath(page, [{ x: 4, y: MID }, { x: 150, y: MID }], 10, 16, { end });
+      await page.waitForTimeout(700);
+      const r = await readRec(page);
+      console.log(`[${end} after recognition] flips ${r.flips.map((f) => f.state).join(',')}`);
+      expect(r.flips.map((f) => f.state), `${end} after recognition: opened once, nothing else`).toEqual(['open']);
+      await expectOpen(page, `${end} after recognition`);
+      await closeByOverlay(page);
+      await expectClosedClean(page, `after ${end} after recognition`);
+    }
   });
 });
 
@@ -402,7 +645,7 @@ test.describe('(3) nothing else near the edge changed', () => {
     await expectClosedClean(page, 'edge drag with a text field focused');
   });
 
-  test('at 800 px wide, and with a mouse at 390, an edge drag does nothing', async ({ page }) => {
+  test('at 800 px wide, and with a mouse at 390, an edge drag does not open the drawer', async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 844 });
     await gotoHome(page);
     await touchDrag(page, { x: 4, y: MID }, { x: 260, y: MID });
@@ -417,13 +660,13 @@ test.describe('(3) nothing else near the edge changed', () => {
   });
 });
 
-// ---------- (4) after a swipe-open everything closes as before ----------
+// ---------- (4) after a swipe-open everything closes as before, and a leftward swipe on the panel closes it ----------
 test.describe('(4) after a swipe-open', () => {
   const swipeOpen = async (page: Page) => {
     await touchDrag(page, { x: 4, y: MID }, { x: 220, y: MID });
     await expectOpen(page, 'swipe open');
   };
-  test('/app: overlay tap, Escape, Projects-button spot and drag-to-close all close it', async ({ page }) => {
+  test('/app: overlay tap, Escape, Projects-button spot and swipe-to-close all close it', async ({ page }) => {
     await gotoApp(page);
     await swipeOpen(page);
     await closeByOverlay(page);
@@ -449,9 +692,268 @@ test.describe('(4) after a swipe-open', () => {
     expect(afterSwipeOpen, 'same result as after a button open').toBe(afterButtonOpen);
     if (afterSwipeOpen === 'open') await closeByOverlay(page);
     await expectClosedClean(page, 'after the dock spot check');
+    // Swipe-to-close (was drag-to-close): a gesture at the overlay tap's pace, the panel never follows.
     await swipeOpen(page);
+    await startRec(page);
     await touchDrag(page, { x: 220, y: 500 }, { x: 20, y: 500 }, 14, 16);
-    await expectClosedClean(page, 'drag-to-close');
+    await page.waitForTimeout(600);
+    const r = await readRec(page);
+    const m = expectGesture(r, 'swipe-to-close 220 -> 20', { dir: -1, startX: 220, startY: 500, ...CLOSE_MS });
+    expectRestPositions(m, 'swipe-to-close', false);
+    await expectClosedClean(page, 'swipe-to-close');
+  });
+
+  // Skeptic round (6 Dec): a leftward swipe that started on the panel's UNFOCUSED search box (or the
+  // padding just below it, which Chromium's touch adjustment moves onto the box) did not close; the
+  // base closed from there. Only a FOCUSED field keeps the finger.
+  test('/home: a leftward swipe starting on the unfocused search box closes (slow and flick); with the box focused it does not', async ({ page }) => {
+    await gotoHome(page);
+    await swipeOpen(page);
+    const input = page.locator(`${PANEL} input:visible`).first();
+    const ib = (await input.boundingBox())!;
+    expect(ib, 'the panel has a search box').not.toBeNull();
+    const ys = [ib.y + 1, ib.y + ib.height / 2, ib.y + ib.height - 1, ib.y + ib.height + 9];
+    let first = true;
+    for (const y of ys) {
+      for (const [label, steps, stepMs] of [['slow', 14, 16], ['flick', 4, 8]] as const) {
+        if (!first) await swipeOpen(page);
+        first = false;
+        const ae = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.tagName ?? '');
+        await touchDrag(page, { x: 220, y }, { x: 20, y }, steps, stepMs);
+        console.log(`[search box close] start y=${y.toFixed(0)} ${label}; focused before ${ae}`);
+        await expectClosedClean(page, `leftward ${label} swipe from the unfocused search box, y=${y.toFixed(0)}`);
+      }
+    }
+    // focused: a leftward drag inside the box moves the caret / selects text, never closes the panel
+    await swipeOpen(page);
+    await input.focus();
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.tagName ?? ''), 'the search box is focused').toBe('INPUT');
+    await touchDrag(page, { x: 220, y: ib.y + ib.height / 2 }, { x: 20, y: ib.y + ib.height / 2 }, 14, 16);
+    await page.waitForTimeout(600);
+    expect(await panelState(page), 'leftward drag inside the FOCUSED search box: still open').toBe('open');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await closeByOverlay(page);
+    await expectClosedClean(page, 'after the focused search box check');
+  });
+
+  test('/app: the close plays at the overlay tap\'s own pace whatever the thumb does after recognition; thresholds', async ({ page }) => {
+    await gotoApp(page);
+    await swipeOpen(page);
+    await startRec(page);
+    await page.touchscreen.tap(360, 200);
+    await page.waitForTimeout(700);
+    const tap = motionOf((await readRec(page)).fr);
+    console.log(`[close pace] overlay tap close: ${fmt(tap)}`);
+    expect(tap, 'the overlay tap close moved the panel').not.toBeNull();
+    expectRestPositions(tap!, 'overlay tap close', false);
+    await expectClosedClean(page, 'after the overlay tap close');
+    const variants: [string, Pt[], { holdMs?: number; holdAt?: number }][] = [
+      ['keeps going to x=5', [{ x: 220, y: 500 }, { x: 5, y: 500 }], {}],
+      ['stops at x=175 and holds 700 ms', [{ x: 220, y: 500 }, { x: 175, y: 500 }], { holdMs: 700, holdAt: 1 }],
+      ['goes left 60 px then back right to x=260', [{ x: 220, y: 500 }, { x: 160, y: 500 }, { x: 260, y: 500 }], {}],
+    ];
+    for (const [label, pts, opts] of variants) {
+      await swipeOpen(page);
+      await startRec(page);
+      await touchPath(page, pts, 10, 16, opts);
+      await page.waitForTimeout(600);
+      const r = await readRec(page);
+      const m = expectGesture(r, `close pace: ${label}`, { dir: -1, startX: 220, startY: 500, ...CLOSE_MS });
+      expectRestPositions(m, `close pace: ${label}`, false);
+      const gap = curveGap(m, tap!);
+      console.log(`[close pace] ${label}: duration ${m.dur.toFixed(0)} ms vs overlay tap ${tap!.dur.toFixed(0)} ms; worst gap ${gap.toFixed(1)} px; flips ${r.flips.map((f) => f.state).join(',')}`);
+      expect(Math.abs(m.dur - tap!.dur), `${label}: same duration as the overlay tap close (within 60 ms)`).toBeLessThanOrEqual(60);
+      expect(gap, `${label}: same curve as the overlay tap close (within a quarter of the travel)`).toBeLessThanOrEqual(85);
+      expect(r.flips.map((f) => f.state), `${label}: closed once, never reopened`).toEqual(['closed']);
+      await expectClosedClean(page, `after close pace: ${label}`);
+    }
+    // thresholds on the open panel, each from a fresh page
+    await gotoApp(page);
+    await swipeOpen(page);
+    const url0 = page.url();
+    const rowBox = await page.locator(PANEL).getByText(PROJECT, { exact: true }).first().boundingBox();
+    expect(rowBox, 'a project row in the panel').not.toBeNull();
+    const ry = rowBox!.y + rowBox!.height / 2;
+    const rx = Math.min(rowBox!.x + rowBox!.width - 10, 220);
+    // 12 px fast leftward on an empty spot of the panel: no close (on a row: see the short-moves case below)
+    const blank = await page.locator(PANEL).first().evaluate((panel) => {
+      for (let y = 820; y > 300; y -= 10) {
+        const el = document.elementFromPoint(200, y);
+        if (el && panel.contains(el) && !el.closest('button, a, [role="button"], [role="link"], [data-project-id], [draggable]')) return { y, what: `${el.tagName}.${String(el.className).split(' ')[0]}` };
+      }
+      return null;
+    });
+    console.log(`[close 12 px] empty spot in the panel: ${JSON.stringify(blank)}`);
+    expect(blank, 'an empty spot in the panel').not.toBeNull();
+    await startRec(page);
+    await touchDrag(page, { x: 200, y: blank!.y }, { x: 188, y: blank!.y }, 3, 4, { stampEvents: true });
+    await page.waitForTimeout(800);
+    console.log(`[close 12 px] url ${page.url() === url0 ? 'unchanged' : page.url()}; state ${await panelState(page)}`);
+    expect((await readRec(page)).flips, '12 px fast leftward: no data-state change').toEqual([]);
+    expect(await panelState(page), '12 px fast leftward: still open').toBe('open');
+    // a slow vertical move in the panel: no close (whether the short list scrolls is logged)
+    const sc = () => page.locator(PANEL).first().evaluate((el) => Array.from(el.querySelectorAll('*')).filter((n) => n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)).map((n) => `${n.scrollTop}/${n.scrollHeight - n.clientHeight}`).join(','));
+    const sc0 = await sc();
+    await startRec(page);
+    await touchDrag(page, { x: 220, y: 600 }, { x: 214, y: 340 }, 12, 40, { stampEvents: true });
+    await page.waitForTimeout(600);
+    console.log(`[close vertical] panel scroll boxes scrollTop/max before ${sc0 || 'none'} after ${(await sc()) || 'none'}`);
+    expect((await readRec(page)).flips, 'slow vertical move in the panel: no data-state change').toEqual([]);
+    expect(await panelState(page), 'slow vertical move in the panel: still open').toBe('open');
+    // 20 px leftward in 2 moves 16 ms apart (0.625 px/ms): a flick, closes
+    await gotoApp(page);
+    await swipeOpen(page);
+    await touchDrag(page, { x: rx, y: ry }, { x: rx - 20, y: ry }, 2, 16, { stampEvents: true });
+    await expectClosedClean(page, '20 px leftward flick (2 moves 16 ms apart, 0.625 px/ms)');
+    expect(page.url(), '20 px leftward flick on a row: did not tap the row').toBe(url0);
+    // 40 px leftward slowly on a row (10 moves 60 ms apart): past the 30 px travel, closes
+    await swipeOpen(page);
+    await touchDrag(page, { x: rx, y: ry }, { x: rx - 40, y: ry }, 10, 60, { stampEvents: true });
+    await expectClosedClean(page, 'slow 40 px leftward on a row');
+    expect(page.url(), 'slow 40 px leftward on a row: did not tap the row').toBe(url0);
+  });
+
+  test('800 px wide, touch, /home: the overlay drawer (opened by the Projects button) keeps the old grab-and-throw, unchanged', async ({ page }) => {
+    // Was (round 1): "closes on a leftward swipe as a gesture too". Fix round 2 keeps 768 px and wider
+    // exactly as on the base (8c1f866): a slow drag on the panel header follows the finger (inline
+    // transform + data-dragging) and lets go into the close; a flick left on the project list closes;
+    // a slow drag on the list is taken by the browser (pointercancel) and the panel stays open. The
+    // new touch listener cancels nothing here. The same case passes on the base copy (control).
+    await page.setViewportSize({ width: 800, height: 844 });
+    await gotoHome(page);
+    const btn = page.locator('div.fixed.bottom-0 button').first();
+    const b = (await btn.boundingBox())!;
+    console.log(`[800 px] first dock button "${(await btn.innerText()).trim()}" at ${JSON.stringify(b)}`);
+    const openByButton = async () => {
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+      await expectOpen(page, '800 px button open');
+    };
+    await page.evaluate(() => {
+      const w = window as unknown as { __mvPrev: boolean[] };
+      w.__mvPrev = [];
+      document.addEventListener('touchmove', (e) => setTimeout(() => w.__mvPrev.push(e.defaultPrevented), 0), { capture: true, passive: true });
+    });
+    const prevented = () => page.evaluate(() => { const w = window as unknown as { __mvPrev: boolean[] }; const n = w.__mvPrev.filter(Boolean).length; w.__mvPrev = []; return n; });
+    // (a) slow drag on the header: follows the finger, closes on release
+    await openByButton();
+    await prevented();
+    await startRec(page);
+    await touchDrag(page, { x: 200, y: 60 }, { x: 20, y: 60 }, 14, 40);
+    await page.waitForTimeout(600);
+    const ra = await readRec(page);
+    const followed = ra.fr.filter((f) => f.inline !== '' && f.dragging).length;
+    console.log(`[800 px header drag] frames with inline transform + data-dragging ${followed}; flips ${ra.flips.map((f) => f.state).join(',')}; touchmoves prevented by the page ${await prevented()}`);
+    expect(followed, '800 px header drag: the panel follows the finger, as on the base').toBeGreaterThan(5);
+    expect(ra.flips.map((f) => f.state), '800 px header drag: closes on release, as on the base').toEqual(['closed']);
+    await expectClosedClean(page, '800 px header drag');
+    // (b) flick left on the list: closes, as on the base
+    await openByButton();
+    await touchDrag(page, { x: 220, y: 500 }, { x: 120, y: 500 }, 4, 8);
+    await page.waitForTimeout(600);
+    console.log(`[800 px list flick] state ${await panelState(page)}; touchmoves prevented by the page ${await prevented()}`);
+    await expectClosedClean(page, '800 px list flick');
+    // (c) slow drag on the list: the browser takes the touch, the panel stays open, as on the base
+    await openByButton();
+    await touchDrag(page, { x: 220, y: 500 }, { x: 20, y: 500 }, 14, 40);
+    await page.waitForTimeout(600);
+    const pc = await prevented();
+    console.log(`[800 px list slow drag] state ${await panelState(page)}; touchmoves prevented by the page ${pc}`);
+    expect(await panelState(page), '800 px slow list drag: stays open, as on the base').toBe('open');
+    expect(pc, '800 px: the page cancelled no touchmove of the slow list drag').toBe(0);
+  });
+
+  test('/home: short moves on a project row in the open panel are what they were on the base: over 10 px sideways is not a tap (also inside the browser\'s 15 px slop), 8 px is a tap', async ({ page }) => {
+    // Skeptic round 2, defect 3: a fast 12 px leftward move on a row opened that project (Chromium sends
+    // no touchmove inside its 15 px slop, so the swipe never saw it). The base swallowed it (its pointer
+    // drag claimed at 10 px). Every outcome below is the base's (builder/fix2/m-base.log).
+    await gotoHome(page);
+    const btn = page.locator('div.fixed.bottom-0 button').first();
+    const b = (await btn.boundingBox())!;
+    const variants: [string, number, number, number, boolean][] = [
+      // name, dx, moves, ms between moves, navigates
+      ['12 px left, 2 moves 8 ms apart (fast)', -12, 2, 8, false],
+      ['14 px left, 2 moves 8 ms apart (fast)', -14, 2, 8, false],
+      ['12 px left, 3 moves 16 ms apart', -12, 3, 16, false],
+      ['12 px RIGHT, 2 moves 8 ms apart (fast)', 12, 2, 8, false],
+      ['18 px left slowly, 9 moves 60 ms apart', -18, 9, 60, false],
+      ['8 px left, 2 moves 8 ms apart (a tap)', -8, 2, 8, true],
+    ];
+    for (const [name, dx, steps, ms, navigates] of variants) {
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+      await expectOpen(page, `${name}: button open`);
+      const row = page.locator(PANEL).getByText(PROJECT, { exact: true }).first();
+      await expect(row).toBeVisible({ timeout: 15000 });
+      const rb = (await row.boundingBox())!;
+      const y = rb.y + rb.height / 2;
+      const x = dx < 0 ? Math.min(rb.x + rb.width - 4, 250) : Math.max(rb.x + 4, 200);
+      const url0 = page.url();
+      await startRec(page);
+      await touchDrag(page, { x, y }, { x: x + dx, y }, steps, ms);
+      await page.waitForTimeout(800);
+      const r = await readRec(page);
+      const nav = page.url() !== url0;
+      console.log(`[row ${name}] from ${Math.round(x)},${Math.round(y)}: navigated ${nav} (${page.url()}); flips ${r.flips.map((f) => f.state).join(',') || 'none'}`);
+      expect(nav, `${name}: ${navigates ? 'a tap opens the project' : 'not a tap, the project does not open'}`).toBe(navigates);
+      if (!navigates) {
+        expect(r.flips, `${name}: under the 30 px travel and not a flick: the panel stays open`).toEqual([]);
+        await closeByOverlay(page);
+      } else {
+        await gotoHome(page);
+      }
+    }
+  });
+
+  test('/home: a scroll in the open panel whose first moves drift a little sideways is never cancelled; a clearly leftward move is', async ({ page }) => {
+    // Skeptic round 2, defect 2: the close swipe cancelled the FIRST touchmove of a near-vertical scroll
+    // that drifted 1 to 3 px left (WebKit delivers moves that small; Chromium's CDP touch does not, so
+    // this case dispatches the touch events itself). The base had no touch listener on the panel.
+    // Rule now: the close swipe holds the pan off only past 4 px leftward, strictly more sideways than
+    // vertical.
+    await gotoHome(page);
+    const btn = page.locator('div.fixed.bottom-0 button').first();
+    const b = (await btn.boundingBox())!;
+    await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+    await expectOpen(page, 'button open');
+    const row = page.locator(PANEL).getByText(PROJECT, { exact: true }).first();
+    await expect(row).toBeVisible({ timeout: 15000 });
+    const rb = (await row.boundingBox())!;
+    const start = { x: Math.round(rb.x + rb.width / 2), y: Math.round(rb.y + rb.height / 2) };
+    const synth = (pts: Pt[]) => page.evaluate(async (pts) => {
+      const target = document.elementFromPoint(pts[0].x, pts[0].y)!;
+      const mk = (p: { x: number; y: number }) => new Touch({ identifier: 41, target, clientX: p.x, clientY: p.y, pageX: p.x, pageY: p.y, screenX: p.x, screenY: p.y });
+      const fire = (type: string, touches: Touch[], changed: Touch[]) => {
+        const e = new TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches, targetTouches: touches, changedTouches: changed });
+        target.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      const out: boolean[] = [];
+      fire('touchstart', [mk(pts[0])], [mk(pts[0])]);
+      for (let i = 1; i < pts.length; i++) { out.push(fire('touchmove', [mk(pts[i])], [mk(pts[i])])); await new Promise((r) => setTimeout(r, 16)); }
+      fire('touchend', [], [mk(pts[pts.length - 1])]);
+      return { moves: out, target: `${target.tagName} "${(target.textContent || '').trim().slice(0, 24)}"` };
+    }, pts);
+    const scrollPath = (d: Pt) => {
+      const first = { x: start.x + d.x, y: start.y + d.y };
+      const pts: Pt[] = [start, first];
+      for (let i = 1; i <= 8; i++) pts.push({ x: first.x, y: first.y - i * 6 }); // then straight up, 48 px
+      return pts;
+    };
+    for (let rep = 1; rep <= 3; rep++) {
+      for (const [name, d] of [['dx-2 dy-1', { x: -2, y: -1 }], ['dx-1 dy-1', { x: -1, y: -1 }], ['dx-3 dy-2', { x: -3, y: -2 }], ['dx-4 dy-1', { x: -4, y: -1 }], ['dx0 dy-2', { x: 0, y: -2 }], ['dx+2 dy-1', { x: 2, y: -1 }]] as const) {
+        const q = await synth(scrollPath(d));
+        console.log(`[panel scroll ${name} rep${rep}] on ${q.target}: moves cancelled ${q.moves.filter(Boolean).length}/${q.moves.length} (${q.moves.map((m) => (m ? 'X' : '.')).join('')})`);
+        expect(q.moves.filter(Boolean).length, `${name}: no move of a near-vertical scroll is cancelled`).toBe(0);
+        expect(await panelState(page), `${name}: still open`).toBe('open');
+      }
+    }
+    // Positive control: a clearly leftward move is cancelled from the first move past 4 px, and a 40 px
+    // leftward path closes the panel.
+    const left: Pt[] = [start];
+    for (let i = 1; i <= 8; i++) left.push({ x: start.x - i * 5, y: start.y });
+    const c = await synth(left);
+    console.log(`[panel leftward control] moves cancelled ${c.moves.filter(Boolean).length}/${c.moves.length} (${c.moves.map((m) => (m ? 'X' : '.')).join('')})`);
+    expect(c.moves[0], 'first move 5 px left: cancelled (the close swipe holds the pan off)').toBe(true);
+    await expectClosedClean(page, 'synthetic 40 px leftward swipe');
   });
 
   test('/home: after a swipe-open a project row tap navigates', async ({ page }) => {
@@ -465,8 +967,8 @@ test.describe('(4) after a swipe-open', () => {
   });
 });
 
-// ---------- what the first swipe on /home shows mid-drag (the project list loads at open) ----------
-test('/home, fresh load: screenshot halfway through the first swipe', async ({ page }) => {
+// ---------- what the first swipe on /home shows while the finger is still down (the project list loads at open) ----------
+test('/home, fresh load: screenshot while the finger is still down after recognition', async ({ page }) => {
   await gotoHome(page);
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -475,16 +977,24 @@ test('/home, fresh load: screenshot halfway through the first swipe', async ({ p
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 4 + 16 * i, y: MID }] });
       await page.waitForTimeout(16);
     }
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(500);
     const info = await page.locator(PANEL).first().evaluate((el) => ({
-      right: Math.round(el.getBoundingClientRect().right), dragging: el.hasAttribute('data-dragging'),
+      state: el.getAttribute('data-state'), left: Math.round(el.getBoundingClientRect().left),
+      inline: (el as HTMLElement).style.transform, dragging: el.hasAttribute('data-dragging'),
       text: (el as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 160),
     }));
-    console.log(`[home mid-drag] ${JSON.stringify(info)}`);
-    await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results'}/home-first-swipe-mid-drag.png` });
+    console.log(`[home finger down] ${JSON.stringify(info)}`);
+    // Was: the panel's right edge sat under the finger mid-drag (data-dragging). Now: the swipe was
+    // recognised at 30 px and the open played on its own, finger still down at x=164.
+    expect(info.state, 'opened while the finger is still down').toBe('open');
+    expect(info.inline, 'no inline transform while the finger is down').toBe('');
+    expect(info.dragging, 'no data-dragging while the finger is down').toBe(false);
+    expect(info.left, 'fully open while the finger is still down').toBeGreaterThanOrEqual(0);
+    await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results'}/home-first-swipe-finger-down.png` });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   } finally { await cdp.detach(); }
   await expectOpen(page, 'first swipe on /home');
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results'}/home-first-swipe-open.png` });
 });
+

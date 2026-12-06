@@ -842,9 +842,12 @@ All colors MUST be HSL.
   pointer-events: none !important;
   animation: none !important;
 }
-/* Grab-and-throw: while a finger owns the panel, CSS motion stands down —
-   the drag writes transform directly (1:1 tracking on the already-rastered
-   layer). Placed after the state rules; the extra attribute wins the tie.
+/* Grab-and-throw (768 px and wider only since 2026-12-06): while a finger owns
+   the panel, CSS motion stands down — the drag writes transform directly (1:1
+   tracking on the already-rastered layer). Placed after the state rules; the
+   extra attribute wins the tie. Below 768 px nothing sets data-dragging: the
+   swipe-to-close gesture (document touch events in ProjectSidebar.tsx) only
+   fires the data-state close above and the finger never moves the panel.
    pan-y keeps vertical list scrolling native while horizontal pans reach
    the pointer handlers. */
 .liquid-glass .lg-side[data-state][data-dragging] {

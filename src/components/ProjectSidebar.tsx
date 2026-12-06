@@ -328,6 +328,36 @@ interface ProjectSidebarProps {
   onSenderSharedItemsChanged?: () => void;
 }
 
+// ---- Projects panel swipe gestures (edge swipe opens, leftward swipe on the panel closes) ----
+// Igor, 2026-12-06: the swipe is a GESTURE that triggers the panel's own open/close animation at its
+// set pace, never a drag that follows the thumb. Recognition, shared by both directions:
+//   - under SWIPE_FLICK_MIN px of travel nothing ever happens;
+//   - SWIPE_DISTANCE px of travel in the swipe direction, more sideways than vertical, fires;
+//   - or a flick: at least SWIPE_FLICK_MIN px, more sideways than vertical, moving faster than
+//     SWIPE_FLICK_SPEED px/ms over the last SWIPE_VELOCITY_WINDOW ms.
+const SWIPE_DISTANCE = 30;
+const SWIPE_FLICK_MIN = 15;
+const SWIPE_FLICK_SPEED = 0.5;
+const SWIPE_VELOCITY_WINDOW = 100;
+type SwipeSample = { x: number; t: number };
+
+/** dir 1 = rightward, -1 = leftward. dx/dy: travel since the touch started; history: recent x samples. */
+const swipeRecognised = (dir: 1 | -1, dx: number, dy: number, history: SwipeSample[]): boolean => {
+  const travel = dx * dir;
+  if (travel < SWIPE_FLICK_MIN || travel <= Math.abs(dy)) return false;
+  if (travel >= SWIPE_DISTANCE) return true;
+  const last = history[history.length - 1];
+  if (!last) return false;
+  // the oldest sample still inside the velocity window
+  let ref = last;
+  for (const s of history) {
+    if (last.t - s.t <= SWIPE_VELOCITY_WINDOW) { ref = s; break; }
+  }
+  const v = ((last.x - ref.x) / Math.max(1, last.t - ref.t)) * dir;
+  return v > SWIPE_FLICK_SPEED;
+};
+
+
 export const ProjectSidebar = ({
   selectedProjectId,
   onSelectProject,
@@ -1828,7 +1858,11 @@ export const ProjectSidebar = ({
     </DragOverlay>
   );
 
-  // Grab-and-throw: drag the open drawer left to close it, Apple-style
+  // Grab-and-throw, 768 px and wider ONLY (fix round 2, 2026-12-06): the old touch drag on the open
+  // overlay drawer is kept exactly as it was at these widths (an iPad upright, about 820 px), because
+  // the brief says 768 px and wider must not change and no ruling extends the new gesture there. Below
+  // 768 px the panel never follows the finger: the swipe gestures further down own the touch.
+  // Drag the open drawer left to close it, Apple-style
   // (1:1 tracking, rubber-band past the resting point, velocity release).
   // Gesture tracking is imperative by design — direct transform writes on
   // the persistent panel layer at pointer speed; React state is touched
@@ -1869,6 +1903,8 @@ export const ProjectSidebar = ({
 
   const onPanelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!openMobile || e.pointerType === 'mouse') return;
+    // Below 768 px the swipe-to-close gesture owns the touch; the panel never follows the finger.
+    if (window.innerWidth < 768) return;
     // A project drag owns the gesture (U2). Without this the same finger would
     // also grab-and-throw the panel: dnd-kit's TouchSensor consumes touchmove,
     // but pointermove keeps firing here.
@@ -1919,23 +1955,37 @@ export const ProjectSidebar = ({
     endDrag(panel, close);
   };
 
-  // EDGE SWIPE TO OPEN (Igor, 2026-12-05: "swipe from the left for the projects"). The mirror of the
-  // grab-and-throw above: on a phone (below 768 px, touch only, drawer closed) a finger that lands in
-  // the left EDGE_ZONE px of the screen and moves right pulls the panel out with its right edge under
-  // the finger, moving 1:1; let go past 35
-  // percent of its width (not moving back) or flick right faster than 0.5 px/ms and it opens through
-  // the same setOpenMobile the Projects button uses; anything else slides it shut.
+  // PROJECTS PANEL SWIPE GESTURES (Igor, 2026-12-05: "swipe from the left for the projects"; reworked
+  // 2026-12-06: "The jitter happens because it follows my thumb as I move it across rather than it just
+  // being a gesture that opens and closes it at our pre conceived pace"). Both swipes are GESTURES, not
+  // drags: once recognised (swipeRecognised: 30 px mostly sideways, or a flick faster than 0.5 px/ms
+  // over at least 15 px) they fire the same setOpenMobile the Projects button / overlay tap use, and the
+  // panel plays its own data-state CSS transition (--dur-drawer-in / --dur-drawer-out) at its own pace.
+  // The finger never moves the panel, before or after recognition, and one touch fires at most one
+  // open or close.
+  //   OPEN: on a phone (below 768 px, drawer closed) a finger that lands in the left EDGE_ZONE px of the
+  //   screen and swipes right. The panel opens from fully closed.
+  //   CLOSE: on a phone (below 768 px) with the drawer open, a finger that lands on the panel and
+  //   swipes left. At 768 px and wider the old grab-and-throw above keeps the touch, unchanged.
+  //   The close swipe holds the browser's pan off only once the finger has gone more than
+  //   CLOSE_HOLD_PX left and more left than up or down, so a scroll whose first move drifts a pixel
+  //   or two sideways is never cancelled. And a press on the panel that ends more than 10 px
+  //   sideways (and more sideways than vertical) is never a tap on a row, measured at the lift
+  //   (Chromium sends no touchmove inside its 15 px slop), unless a project drag took the finger:
+  //   the old drag's 10 px claim and click swallow, kept.
   //
   // Read with document-level TOUCH events, covering nothing: no strip is laid over the page, so taps,
-  // long presses and scrolls that start at the edge reach the page exactly as before. Pointer events
-  // cannot carry this gesture: the page under the edge is touch-action:auto, so the browser sends
-  // pointercancel on the first move and takes the pan (measured, step1-event-arbitration.log). A
-  // non-passive touchmove that calls preventDefault on the moves of a rightward drag keeps the
-  // browser from panning; a mostly vertical move is dropped untouched, so scrolling stays native.
-  // Nothing is created or destroyed while the finger is down: the panel layer already exists
-  // (white-flash law), the drag writes its transform and data-dragging only, and the release hands the
-  // final move to the data-state transition exactly as endDrag does.
+  // long presses and scrolls reach the page and the panel exactly as before. Pointer events cannot carry
+  // either gesture: under the edge the page is touch-action:auto, and inside the panel the project list
+  // is its own scroll container (touch-action stops there), so the browser sends pointercancel on the
+  // first sideways move and takes the pan (measured: step1-event-arbitration.log, and on a project row
+  // 2026-12-06, pointercancel at 18 px). A non-passive touchmove that calls preventDefault on the moves
+  // of a sideways swipe keeps the browser from panning; a mostly vertical move is dropped untouched, so
+  // scrolling stays native. Nothing is created or destroyed by the gestures: the panel layer already
+  // exists (white-flash law) and only its data-state changes.
   const EDGE_ZONE = 20;
+  const CLOSE_HOLD_PX = 4; // the close swipe holds the pan off only past this much leftward travel
+  const TAP_SIDEWAYS_PX = 10; // a press on the panel that ends further sideways than this is not a tap
   // Latest committed values for the native listeners below. Written in an effect, never during
   // render (render-phase law: a discarded router transition must not leave a ref ahead of state).
   const edgeLatest = useRef({ openMobile, setOpenMobile, isTourActive: !!isTourActive });
@@ -1945,24 +1995,20 @@ export const ProjectSidebar = ({
   useEffect(() => {
     if (!isMobile) return;
     const g = {
-      tracking: false, claimed: false, startX: 0, startY: 0, openRight: 0, width: DRAWER_W,
-      visible: 0, history: [] as { x: number; t: number }[],
+      mode: 'open' as 'open' | 'close', tracking: false, fired: false, sideways: false,
+      startX: 0, startY: 0, history: [] as SwipeSample[],
+      // Tap guard for presses on the open panel (below 768 px): lives for the whole touch, apart from
+      // the swipe tracking above (a scroll or a wrong-way move ends the tracking, not the guard).
+      guard: false, guardX: 0, guardY: 0,
     };
     const panelOf = () => dragPanelRef.current;
     const reset = () => {
-      const panel = panelOf();
-      const wasClaimed = g.claimed;
       g.tracking = false;
-      g.claimed = false;
-      if (wasClaimed && panel) {
-        requestAnimationFrame(() => {
-          panel.style.transform = '';
-          panel.removeAttribute('data-dragging');
-        });
-      }
+      g.fired = false;
+      g.sideways = false;
     };
-    // Something else owns the screen or the gesture: never start.
-    const blocked = (target: EventTarget | null): boolean => {
+    // Something else owns the screen or the gesture: never start an edge swipe.
+    const edgeBlocked = (target: EventTarget | null): boolean => {
       const L = edgeLatest.current;
       if (L.openMobile || L.isTourActive) return true;
       if (window.innerWidth >= 768) return true;
@@ -1995,13 +2041,34 @@ export const ProjectSidebar = ({
       }
       return false;
     };
+    // The close swipe starts only on the open panel, never while a project drag owns the finger.
+    const closeAllowed = (target: EventTarget | null): boolean => {
+      const L = edgeLatest.current;
+      const panel = panelOf();
+      if (!L.openMobile || L.isTourActive || !panel || dragActiveRef.current) return false;
+      if (window.innerWidth >= 768) return false; // 768 px and wider: the old grab-and-throw, unchanged
+      if (!(target instanceof Element) || !panel.contains(target)) return false;
+      if (target.closest('[role="slider"]')) return false;
+      // A field only keeps the finger while it is FOCUSED (moving the caret, selecting text). A swipe
+      // that lands on the unfocused search box, or that the browser's touch adjustment moves onto it,
+      // still closes the panel, as it always did.
+      const field = target.closest('input, select, textarea, [contenteditable="true"]');
+      const ae = document.activeElement;
+      if (field && ae && (field === ae || field.contains(ae))) return false;
+      return true;
+    };
     const onStart = (e: TouchEvent) => {
-      if (g.claimed) { reset(); return; } // a second finger landed mid-swipe
-      g.tracking = false;
+      // A second finger: before recognition it cancels the swipe; after it, the open or close already
+      // played and the touch stays ours until every finger is up. A single-finger touchstart always
+      // starts fresh (a lost touchend must never leave the next touch eaten).
+      if (g.tracking && e.touches.length > 1) { if (!g.fired) reset(); g.guard = false; return; }
+      reset();
+      g.guard = false;
       if (e.touches.length !== 1 || e.defaultPrevented) return;
       const t = e.touches[0];
-      if (t.clientX > EDGE_ZONE) return;
-      if (blocked(e.target)) return;
+      if (closeAllowed(e.target)) { g.mode = 'close'; g.guard = true; g.guardX = t.clientX; g.guardY = t.clientY; }
+      else if (t.clientX <= EDGE_ZONE && !edgeBlocked(e.target)) g.mode = 'open';
+      else return;
       g.tracking = true;
       g.startX = t.clientX;
       g.startY = t.clientY;
@@ -2009,71 +2076,81 @@ export const ProjectSidebar = ({
     };
     const onMove = (e: TouchEvent) => {
       if (!g.tracking) return;
-      const panel = panelOf();
-      if (!panel || e.touches.length !== 1 || edgeLatest.current.openMobile) { reset(); return; }
+      // Recognised already: the open or close is playing at its own pace. Keep the browser from
+      // panning, and nothing else: the finger no longer steers anything.
+      if (g.fired) { if (e.cancelable) e.preventDefault(); return; }
+      const dir = g.mode === 'open' ? 1 : -1;
+      const L = edgeLatest.current;
+      if (!panelOf() || e.touches.length !== 1 || L.openMobile !== (g.mode === 'close')) { reset(); return; }
+      if (g.mode === 'close' && dragActiveRef.current) { reset(); g.guard = false; return; } // a project drag took the finger
       const t = e.touches[0];
       const dx = t.clientX - g.startX;
       const dy = t.clientY - g.startY;
-      if (!g.claimed) {
-        if (e.defaultPrevented) { g.tracking = false; return; } // someone below owns this move
-        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g.tracking = false; return; } // a scroll
-        if (dx < -4) { g.tracking = false; return; } // leftward: not ours
-        // Rightward and at least as sideways as down: hold the browser's pan off while undecided,
-        // or the first move past its slop would hand the touch to scrolling for good.
-        if (dx > 0 && dx >= Math.abs(dy) && e.cancelable) e.preventDefault();
-        if (dx <= 10 || dx <= Math.abs(dy)) return; // undecided (same 10 px claim as the close-drag)
-        if (!e.cancelable) { g.tracking = false; return; } // the browser already took the pan
-        g.claimed = true;
-        // Where the panel's right edge sits when fully open (layout box, transform ignored).
-        g.width = panel.offsetWidth || DRAWER_W;
-        g.openRight = panel.offsetLeft + g.width;
-        panel.setAttribute('data-dragging', '');
-      }
-      if (e.cancelable) e.preventDefault();
-      // The panel's right edge sits UNDER the finger (its screen x, not its travel since the start, so
-      // a swipe that starts 20 px in does not leave the edge 20 px behind) and follows it 1:1; past
-      // fully open it rubber-bands (the close-drag's numbers, mirrored).
-      const raw = t.clientX - g.openRight;
-      const shift = raw <= 0 ? raw : (raw * g.width * 0.55) / (g.width + 0.55 * raw);
-      g.visible = g.openRight + shift;
-      panel.style.transform = `translateX(${shift}px)`;
+      if (e.defaultPrevented) { reset(); return; } // someone below owns this move
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { reset(); return; } // a scroll
+      if (dx * dir < -4) { reset(); return; } // the wrong way: not ours
       g.history.push({ x: t.clientX, t: e.timeStamp });
-      if (g.history.length > 6) g.history.shift();
+      if (g.history.length > 10) g.history.shift();
+      // In the swipe's direction and at least as sideways as down: hold the browser's pan off while
+      // undecided, or the first move past its slop would hand the touch to panning for good. The close
+      // swipe waits for more than CLOSE_HOLD_PX of leftward travel, strictly more sideways than
+      // vertical: a scroll in the panel whose first moves drift a pixel or two left is never cancelled.
+      const side = dx * dir;
+      const hold = g.mode === 'open'
+        ? side > 0 && side >= Math.abs(dy)
+        : side > CLOSE_HOLD_PX && side > Math.abs(dy);
+      if (hold && e.cancelable) e.preventDefault();
+      // Past 10 px sideways the touch is a swipe attempt, never a tap (the old drag's 10 px claim).
+      if (dx * dir > 10 && dx * dir > Math.abs(dy)) g.sideways = true;
+      if (!swipeRecognised(dir, dx, dy, g.history)) return;
+      if (!e.cancelable) { reset(); return; } // the browser already took the pan
+      g.fired = true;
+      // Commit synchronously (native listener: React would otherwise flush after the next frame), so
+      // the panel's own transition starts on this very frame, from where it rests.
+      flushSync(() => edgeLatest.current.setOpenMobile(g.mode === 'open'));
+    };
+    // A project drag that takes the finger after the press (dnd-kit's 250 ms hold) ends the tap
+    // guard. Pointer moves reach the page inside the browser's touch slop, touchmoves do not.
+    const onPointerMove = (e: PointerEvent) => {
+      if (g.guard && e.pointerType === 'touch' && dragActiveRef.current) g.guard = false;
     };
     const onEnd = (e: TouchEvent) => {
+      // Tap guard: a press on the open panel that lifts more than TAP_SIDEWAYS_PX sideways (and more
+      // sideways than vertical) from where it landed is a swipe attempt, never a tap on a project row
+      // (the old drag claimed at 10 px and swallowed the click). Read at the lift, so a quick move that
+      // the browser kept inside its slop counts too. A project drag owns its own release.
+      if (g.guard && e.touches.length === 0) {
+        g.guard = false;
+        const t = e.changedTouches[0];
+        if (t && !dragActiveRef.current) {
+          const ex = t.clientX - g.guardX;
+          const ey = t.clientY - g.guardY;
+          if (Math.abs(ex) > TAP_SIDEWAYS_PX && Math.abs(ex) > Math.abs(ey) && e.cancelable) e.preventDefault();
+        }
+      }
       if (!g.tracking) return;
-      if (!g.claimed) { g.tracking = false; return; }
-      const panel = panelOf();
-      if (!panel) { reset(); return; }
-      // The gesture is ours: no synthesized mouse/click from this touch may tap the page or the panel.
-      if (e.cancelable) e.preventDefault();
-      const first = g.history[0];
-      const last = g.history[g.history.length - 1];
-      const dt = Math.max(1, last.t - first.t);
-      const vx = (last.x - first.x) / dt; // px/ms, positive = rightward
-      const open = vx > 0.5 || (g.visible > g.width * 0.35 && vx > -0.05);
-      g.tracking = false;
-      g.claimed = false;
-      // Commit the open synchronously (native listener: React would otherwise flush after the next
-      // frame), so data-state is already "open" when the inline transform is released below and the
-      // open transition starts from the finger's last position.
-      if (open) flushSync(() => edgeLatest.current.setOpenMobile(true));
-      requestAnimationFrame(() => {
-        panel.style.transform = '';
-        panel.removeAttribute('data-dragging');
-      });
+      // A recognised swipe, or a sideways attempt past 10 px: no synthesized mouse/click from this
+      // touch may tap the page, a task or a project row.
+      if ((g.fired || g.sideways) && e.cancelable) e.preventDefault();
+      if (e.touches.length === 0 || !g.fired) reset();
     };
-    const onCancel = () => { if (g.tracking) reset(); };
+    const onCancel = (e: TouchEvent) => {
+      if (e.touches.length === 0) g.guard = false;
+      if (g.tracking && (e.touches.length === 0 || !g.fired)) reset();
+    };
     document.addEventListener('touchstart', onStart, { passive: true });
     document.addEventListener('touchmove', onMove, { passive: false });
     document.addEventListener('touchend', onEnd, { passive: false });
     document.addEventListener('touchcancel', onCancel, { passive: true });
+    document.addEventListener('pointermove', onPointerMove, { passive: true, capture: true });
     return () => {
       document.removeEventListener('touchstart', onStart);
       document.removeEventListener('touchmove', onMove);
       document.removeEventListener('touchend', onEnd);
       document.removeEventListener('touchcancel', onCancel);
+      document.removeEventListener('pointermove', onPointerMove, { capture: true });
       reset();
+      g.guard = false;
     };
   }, [isMobile]);
 

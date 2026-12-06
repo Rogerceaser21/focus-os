@@ -981,7 +981,7 @@ test.describe('projects: manual order on a phone (hermetic)', () => {
       .toEqual(['Order P3', 'Order P1', 'Order P2']);
     expect(sortOrderWrites(writes)).toEqual({ [pid(3)]: 0, [pid(1)]: 1, [pid(2)]: 2 });
     // The drawer is still open: the long-press drag must not be read as the
-    // panel's own grab-and-throw gesture.
+    // panel's own swipe-to-close gesture.
     await expect(page.getByLabel('Projects')).toHaveAttribute('data-state', 'open');
   });
 });
