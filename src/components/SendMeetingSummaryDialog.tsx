@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { TouchDialog, TouchDialogContent } from '@/components/ui/touch-dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { RecipientPicker, type RecipientPickerHandle } from '@/components/RecipientPicker';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
@@ -19,26 +19,32 @@ interface SendMeetingSummaryDialogProps {
 }
 
 export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording, open, onOpenChange }: SendMeetingSummaryDialogProps) => {
-  const [email, setEmail] = useState('');
+  const [chips, setChips] = useState<string[]>([]);
+  const [query, setQuery] = useState('');
+  const pickerRef = useRef<RecipientPickerHandle>(null);
   const [includeRecording, setIncludeRecording] = useState(false);
   const [userNote, setUserNote] = useState('');
   const [sending, setSending] = useState(false);
 
   const handleSend = async () => {
-    if (!meetingId || !email.trim()) return;
+    if (!meetingId || sending) return;
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email.trim())) {
-      toast.error('Please enter a valid email address');
+    // Whatever is still typed in the box counts; invalid leftover text stops the send.
+    const emails = pickerRef.current?.finalize() ?? null;
+    if (!emails || emails.length === 0) {
+      if (emails && emails.length === 0) pickerRef.current?.focus();
       return;
     }
 
     setSending(true);
     try {
+      // One email, every address in To. A single address also goes as recipientEmail so the
+      // function works before and after the multi-recipient version is deployed.
       const { data, error } = await supabase.functions.invoke('focusos-send-meeting-email', {
         body: {
           meetingId,
-          recipientEmail: email.trim(),
+          recipientEmails: emails,
+          ...(emails.length === 1 ? { recipientEmail: emails[0] } : {}),
           includeRecordingLink: includeRecording && hasRecording,
           userNote: userNote.trim(),
         },
@@ -46,8 +52,9 @@ export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording
 
       if (error) throw error;
 
-      toast.success(`Meeting summary sent to ${email.trim()}`);
-      setEmail('');
+      toast.success(emails.length === 1 ? `Meeting summary sent to ${emails[0]}` : `Meeting summary sent to ${emails.length} people`);
+      setChips([]);
+      setQuery('');
       setUserNote('');
       setIncludeRecording(false);
       onOpenChange(false);
@@ -61,7 +68,12 @@ export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording
 
   return (
     <TouchDialog open={open} onOpenChange={onOpenChange}>
-      <TouchDialogContent className="max-w-md">
+      <TouchDialogContent
+        className="max-w-md"
+        onEscapeKeyDown={(e) => {
+          if (pickerRef.current?.isListOpen()) e.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Mail className="h-5 w-5 text-primary" />
@@ -74,14 +86,15 @@ export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording
 
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="meeting-recipient-email">Recipient Email</Label>
-            <Input
+            <Label htmlFor="meeting-recipient-email">Recipients</Label>
+            <RecipientPicker
+              ref={pickerRef}
               id="meeting-recipient-email"
-              type="email"
-              placeholder="colleague@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+              chips={chips}
+              onChipsChange={setChips}
+              query={query}
+              onQueryChange={setQuery}
+              disabled={sending}
             />
           </div>
 
@@ -114,9 +127,9 @@ export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSend} disabled={sending || !email.trim()} className="gap-2">
+          <Button onClick={handleSend} disabled={sending || (chips.length === 0 && !query.trim())} className="gap-2">
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            {sending ? 'Sending...' : 'Send Email'}
+            {sending ? 'Sending...' : chips.length > 1 ? `Send Email (${chips.length})` : 'Send Email'}
           </Button>
         </DialogFooter>
       </TouchDialogContent>

@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Resend } from "resend";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.78.0";
 import { requireApprovedUser } from "../_shared/approval.ts";
+import { normalizeRecipients } from "../_shared/recipients.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -133,10 +134,13 @@ serve(async (req) => {
       senderName = [profile.first_name, profile.last_name].filter(Boolean).join(" ");
     }
 
-    const { meetingId, recipientEmail, includeRecordingLink, userNote } = await req.json();
+    const body = await req.json();
+    const { meetingId, includeRecordingLink, userNote } = body;
 
-    if (!meetingId || !recipientEmail) {
-      return new Response(JSON.stringify({ error: "meetingId and recipientEmail required" }), {
+    // New callers send recipientEmails (max 25); old callers send recipientEmail.
+    const recipients = normalizeRecipients(body);
+    if (!meetingId || !recipients.ok) {
+      return new Response(JSON.stringify({ error: recipients.ok ? "meetingId and recipientEmails required" : recipients.error }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -186,7 +190,7 @@ serve(async (req) => {
 
     const { error: emailError } = await resend.emails.send({
       from: "Focus OS <noreply@focusos.thefeedbackapp.net>",
-      to: [recipientEmail],
+      to: recipients.emails, // ONE email, every address in To
       subject: `Meeting Notes: ${meeting.title}`,
       html: buildMeetingEmailHtml(meeting, summary, senderName, recordingUrl, "https://focusos.tech/brand/focusos-email-logo.png", userNote),
     });
