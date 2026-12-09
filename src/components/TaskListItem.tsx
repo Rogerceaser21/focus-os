@@ -97,13 +97,13 @@ const NO_SUBSCRIBE = () => () => {};
 // 400-character link), so the box ran off the card sideways. And the open read view drops the links'
 // `break-all` (`[&_a]:[word-break:normal]`): a link then breaks after a slash, hyphen or question mark
 // like it does in the box, where a filled-to-the-edge link took one line fewer (2026-12-04).
-const GrowTextarea = forwardRef<HTMLTextAreaElement, Omit<TextareaProps, 'value' | 'rows'> & { value: string; sizeClassName: string; wrapperClassName?: string }>(
-  ({ value, sizeClassName, wrapperClassName, className, ...props }, ref) => (
+export const GrowTextarea = forwardRef<HTMLTextAreaElement, Omit<TextareaProps, 'value' | 'rows'> & { value: string; sizeClassName: string; wrapperClassName?: string; scrollable?: boolean }>(
+  ({ value, sizeClassName, wrapperClassName, className, scrollable = false, ...props }, ref) => (
     <div className={`grid grid-cols-[minmax(0,1fr)] ${wrapperClassName ?? ''}`}>
       <div aria-hidden="true" className={`invisible col-start-1 row-start-1 whitespace-pre-wrap break-words pointer-events-none select-none ${sizeClassName}`}>
         {value.replace(/\r\n?/g, '\n') + ' '}
       </div>
-      <Textarea ref={ref} value={value} rows={1} className={`${className ?? ''} col-start-1 row-start-1 overflow-hidden`} {...props} />
+      <Textarea ref={ref} value={value} rows={1} className={`${className ?? ''} col-start-1 row-start-1 ${scrollable ? 'overflow-y-auto overflow-x-hidden' : 'overflow-hidden'}`} {...props} />
     </div>
   ),
 );

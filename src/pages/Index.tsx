@@ -3236,7 +3236,7 @@ https://www.skyscanner.com`,
 
             {/* Main Content */}
             <div className="flex-1 relative z-10 min-w-0 flex flex-col min-h-0 overflow-x-hidden">
-              <div className={`flex flex-col flex-1 min-h-0 w-full lg-maincol${dockedPaneOpen ? ' lg-pane-open' : ''}`}>
+              <div className={`flex flex-col flex-1 min-h-0 w-full lg-maincol${dockedPaneOpen ? ' lg-pane-open' : ''}${dockedPaneOpen && !editingTask ? ' lg-pane-wide' : ''}`}>
 
           {/* Actions Bar — mock .pw-row1: search + view seg + density seg + Add Task.
               DESKTOP ONLY (≥lg); below lg .lg-onebar below replaces it. */}

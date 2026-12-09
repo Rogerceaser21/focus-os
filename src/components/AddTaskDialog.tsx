@@ -3,7 +3,7 @@ import { DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog
 import { TouchDialog, TouchDialogContent } from '@/components/ui/touch-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { GrowTextarea } from '@/components/TaskListItem';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Calendar } from '@/components/ui/calendar';
@@ -467,13 +467,19 @@ export const AddTaskDialog = ({
 
       <div>
         <Label htmlFor="description">Description</Label>
-        <Textarea
+        {/* Grows one line at a time up to a cap (phone 40%, desktop 35% of the window), then scrolls
+            inside. GrowTextarea sizes the box by CSS from an invisible copy of the text: no script
+            measures it (2026-12-09). */}
+        <GrowTextarea
           id="description"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Task description"
-          rows={3}
           readOnly={pending}
+          scrollable
+          wrapperClassName={`min-w-0 ${isMobile ? 'max-h-[40vh]' : 'max-h-[35vh]'}`}
+          sizeClassName={`border border-transparent px-3 py-2 text-base min-h-[90px] overflow-hidden ${isMobile ? 'max-h-[40vh]' : 'max-h-[35vh]'}`}
+          className="min-h-0 h-auto resize-none"
         />
       </div>
 
@@ -627,8 +633,13 @@ export const AddTaskDialog = ({
           <p className="text-xs text-muted-foreground">Desktop: You can also paste images with Ctrl+V</p>
         </div>
       </div>
+    </div>
+  );
 
-      <div className="flex flex-col items-end gap-2 pt-4">
+  // The save row: pinned at the bottom of the desktop panel (the body scrolls above it), after
+  // the body on the phone dialog (same spacing as before).
+  const formFooter = (
+    <div className="flex flex-col items-end gap-2 pt-4">
         {failed && (
           <p data-testid="add-task-save-status" role="status" className="text-sm text-destructive">
             Not saved, retrying
@@ -642,7 +653,6 @@ export const AddTaskDialog = ({
             {uploading ? 'Uploading...' : saving ? 'Saving...' : phase === 'retrying' ? 'Retry now' : 'Create Task'}
           </Button>
         </div>
-      </div>
     </div>
   );
 
@@ -690,6 +700,7 @@ export const AddTaskDialog = ({
               <DialogTitle>Create New Task</DialogTitle>
             </DialogHeader>
             {formContent}
+            {formFooter}
           </TouchDialogContent>
         </TouchDialog>
         {discardQuestion}
@@ -702,7 +713,7 @@ export const AddTaskDialog = ({
     return (
       <>
         {open && (
-          <SidePanel open={open} onClose={requestClose} title="Create New Task">
+          <SidePanel open={open} onClose={requestClose} title="Create New Task" className="lg-add-panel" footer={<div onKeyDown={handlePanelKeyDown}>{formFooter}</div>}>
             <div onKeyDown={handlePanelKeyDown}>{formContent}</div>
           </SidePanel>
         )}

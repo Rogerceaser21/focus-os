@@ -2086,6 +2086,19 @@ html.shell.liquid-glass .lg-hero-col.rec {
   overflow: hidden;
 }
 
+/* Add Task panel only: about double the width (380 -> 760), never closer than 24px to the left
+   edge of the window (its right edge keeps the 14px offset above). Edit Task keeps 380px; the
+   content column reserves the Add panel's wider width through .lg-pane-wide below (2026-12-09, task 35ef4b7f). */
+.liquid-glass [data-side-panel].lg-add-panel { width: min(760px, calc(100vw - 38px)); }
+/* The wide panel reaches the centred bottom dock (Meetings, Home...): stop it above the dock so
+   the dock stays clickable (the A1 navigation-while-unsaved flow clicks it). */
+html.liquid-glass [data-side-panel].lg-add-panel { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+/* Standalone (icon-app) and shell set the panel's bottom with the same or higher specificity and
+   a lower dock; this selector matches theirs and sits later, so the wide panel still clears the
+   dock there (standalone dock bottom 6px, shell dock bottom 26px). */
+html.standalone.liquid-glass [data-side-panel].lg-add-panel { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+html.shell.liquid-glass [data-side-panel].lg-add-panel { bottom: calc(var(--shell-dock-bottom) + 84px); }
+
 /* …and the /app content column reserves the width it floats over (2026-08-03).
    The rule above is what makes the pane escape the flex row: fixed positioning
    takes no space, so the task list kept its full width and the pane covered its
@@ -2103,6 +2116,22 @@ html.shell.liquid-glass .lg-hero-col.rec {
   }
   .liquid-glass .lg-maincol.lg-pane-open {
     padding-right: calc(380px + 14px + var(--sp-gutter));
+  }
+  .liquid-glass .lg-maincol.lg-pane-open.lg-pane-wide {
+    padding-right: calc(min(760px, 100vw - 38px) + 14px + var(--sp-gutter));
+  }
+  /* With the wide Add panel open the column is narrow: compact the search row by the COLUMN's
+     width (container query), so every control stays inside the column. */
+  .liquid-glass .lg-maincol.lg-pane-wide { container: lgcol / inline-size; }
+  @container lgcol (max-width: 640px) {
+    .lg-row1 .lg-seg:not(.lg-density) button span { display: none; }
+    .lg-row1 .lg-seg button { padding: 6px 9px; }
+    .lg-row1 { padding: 8px 8px; gap: 6px; }
+    .lg-row1 .lg-search { flex: 1 1 40px; }
+  }
+  @container lgcol (max-width: 470px) {
+    .lg-row1 .lg-density { display: none; }
+    .lg-row1 .lg-btn.acc span { display: none; }
   }
 }
 
