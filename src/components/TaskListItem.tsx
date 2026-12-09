@@ -27,13 +27,17 @@ import { useTimerAlert } from '@/hooks/useTimerAlert';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import { useAuth } from '@/hooks/useAuth';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { useState, useRef, useEffect, useLayoutEffect, forwardRef } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, forwardRef } from 'react';
 import { format } from 'date-fns';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { parseLinks } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import { dragCarriesFiles, imageFilesFromDrop } from '@/lib/taskImageAttach';
 import { priorityColors, statusColors } from '@/lib/taskChipStyles';
+import {
+  cancelPendingTaskText, flushTaskText, getTaskTextSnapshot, installTaskTextAutosave, liveText, liveTextNow,
+  noteHostText, normaliseText, scheduleTaskText, subscribeTaskText, type AutosaveStatus,
+} from '@/lib/taskTextAutosave';
 
 interface TaskListItemProps {
   task: Task;
@@ -63,7 +67,19 @@ interface TaskListItemProps {
    * OPEN markup on screen until the fold reaches the closed height, so the text is clipped by the
    * fold instead of vanishing. */
   foldClosing?: boolean;
+  /** A3 (2026-12-09): the task is a real stored row, so its inline title and description boxes
+   * save by themselves about 1 s after typing stops and when the page is left (see
+   * src/lib/taskTextAutosave.ts). Hosts showing rows that are not stored yet (the Brain Dump
+   * review list) leave it off and keep the blur-only save. */
+  autosaveText?: boolean;
 }
+
+const AUTOSAVE_LABEL: Record<Exclude<AutosaveStatus, 'idle'>, string> = {
+  saving: 'Saving...',
+  saved: 'Saved',
+  retrying: 'Not saved, retrying',
+};
+const NO_SUBSCRIBE = () => () => {};
 
 
 // An inline edit box whose height CSS derives from its text (Igor, 2026-12-04: "it doesn't close, it
@@ -96,7 +112,46 @@ GrowTextarea.displayName = 'GrowTextarea';
 // Phone read view: what counts as one of the card's own controls (they keep their own job).
 const PHONE_CONTROL_SELECTOR = 'button, a, input, textarea, label, [role="checkbox"], [role="menuitem"], [data-third-row], [data-description-safe-zone]';
 
-export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
+export const TaskListItem = ({ task: hostTask, onUpdate: hostOnUpdate, autosaveText = false, onEditTask, onViewTask, onEditTaskImages, onEditTaskDates, onAssignTask, onRequestChanges, onDismissChangeRequest, onDeleteTask, globalViewMode, isIndividuallyExpanded, onTaskClick, projects = [], scopeLabel, onImageDrop, foldClosing = false }: TaskListItemProps) => {
+  // A3 autosave: the store holds the user's newest text until the server confirms it, so this
+  // card (and every full-row update it sends) uses that text even while the host's copy lags.
+  const autosaveId = autosaveText ? hostTask.id : null;
+  const subscribeText = useMemo(() => (autosaveId ? (cb: () => void) => subscribeTaskText(autosaveId, cb) : NO_SUBSCRIBE), [autosaveId]);
+  const textSnap = useSyncExternalStore(
+    subscribeText,
+    () => (autosaveId ? getTaskTextSnapshot(autosaveId) : undefined),
+  );
+  const task = useMemo<Task>(() => {
+    if (!autosaveId || !textSnap) return hostTask;
+    const title = liveText(textSnap, 'title', hostTask.title) ?? hostTask.title;
+    const description = liveText(textSnap, 'description', hostTask.description);
+    return title === hostTask.title && description === hostTask.description ? hostTask : { ...hostTask, title, description };
+  }, [hostTask, textSnap, autosaveId]);
+  const hostTaskRef = useRef(hostTask);
+  useEffect(() => { hostTaskRef.current = hostTask; }, [hostTask]);
+  useEffect(() => { if (autosaveId) installTaskTextAutosave(); }, [autosaveId]);
+  useEffect(() => {
+    if (!autosaveId) return;
+    noteHostText(autosaveId, 'title', hostTask.title);
+    noteHostText(autosaveId, 'description', hostTask.description);
+  }, [autosaveId, hostTask.title, hostTask.description, textSnap]);
+  // Every full-row update from this card (priority, status, Done, timer, dates, calendar, ...)
+  // carries the newest typed text and sends any text still waiting, so it can never write the
+  // old text over it. Read from the store at call time: some callers run later (the Done fade).
+  const onUpdate = (t: Task) => {
+    if (!autosaveId) { hostOnUpdate(t); return; }
+    const host = hostTaskRef.current;
+    const title = liveTextNow(autosaveId, 'title', host.title) ?? t.title;
+    const description = liveTextNow(autosaveId, 'description', host.description);
+    flushTaskText(autosaveId);
+    hostOnUpdate({ ...t, title, description: description ?? t.description });
+  };
+  const autosaveStatus: AutosaveStatus = textSnap?.status ?? 'idle';
+  const autosaveLabel = (className: string) => (autosaveId && autosaveStatus !== 'idle' ? (
+    <span data-testid="task-autosave-status" role="status" className={`pointer-events-none whitespace-nowrap text-xs text-muted-foreground ${className}`}>
+      {AUTOSAVE_LABEL[autosaveStatus]}
+    </span>
+  ) : null);
   const { timer, displaySeconds, startTimer, stopTimer, formatTime } = useTimer(task.timer);
   const { user } = useAuth();
   const { preferences } = useUserPreferences(user?.id);
@@ -613,7 +668,38 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
     }
   };
 
+  const handleTitleChange = (value: string) => {
+    setEditedTitle(value);
+    if (autosaveId) scheduleTaskText(autosaveId, 'title', value, hostTask.title);
+  };
+  const handleDescriptionChange = (value: string) => {
+    setEditedDescription(value);
+    if (autosaveId) scheduleTaskText(autosaveId, 'description', value, hostTask.description);
+  };
+
+  // A3: the editor can also close without a blur (the card collapsing, a click outside, the
+  // card unmounting on a page change). Whatever is still waiting goes out then too; the store
+  // ignores the call when nothing is waiting, so a blur that already sent never sends twice.
+  useEffect(() => {
+    if (autosaveId && !isEditingTitle && !isEditingDescription) flushTaskText(autosaveId);
+  }, [autosaveId, isEditingTitle, isEditingDescription]);
+  useEffect(() => () => { if (autosaveId) flushTaskText(autosaveId); }, [autosaveId]);
+
   const handleTitleBlur = () => {
+    if (autosaveId) {
+      setIsEditingTitle(false);
+      if (!normaliseText(editedTitle)) {
+        // An emptied title never saves; the box shows the title again (unchanged behaviour).
+        cancelPendingTaskText(autosaveId, 'title');
+        setEditedTitle(task.title);
+        return;
+      }
+      recentlyBlurredRef.current = true;
+      scheduleTaskText(autosaveId, 'title', editedTitle, hostTask.title);
+      flushTaskText(autosaveId, 'title');
+      setTimeout(() => { recentlyBlurredRef.current = false; }, 2000);
+      return;
+    }
     setIsEditingTitle(false);
     if (editedTitle.trim() && editedTitle !== task.title) {
       recentlyBlurredRef.current = true;
@@ -625,6 +711,26 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
   };
 
   const handleDescriptionBlur = () => {
+    if (autosaveId) {
+      setIsEditingDescription(false);
+      if (normaliseText(editedDescription)) {
+        recentlyBlurredRef.current = true;
+        scheduleTaskText(autosaveId, 'description', editedDescription, hostTask.description);
+        flushTaskText(autosaveId, 'description');
+        setTimeout(() => { recentlyBlurredRef.current = false; }, 2000);
+        return;
+      }
+      // Emptied description: exactly today's behaviour, i.e. the update goes out with the
+      // description left out (supabase drops undefined), so the stored text is NOT cleared
+      // (parked task ada5f928). Skipped when the description was empty already.
+      cancelPendingTaskText(autosaveId, 'description');
+      if ((task.description ?? '') !== '') {
+        recentlyBlurredRef.current = true;
+        hostOnUpdate({ ...task, description: undefined });
+        setTimeout(() => { recentlyBlurredRef.current = false; }, 2000);
+      }
+      return;
+    }
     setIsEditingDescription(false);
     if (editedDescription !== task.description) {
       recentlyBlurredRef.current = true;
@@ -670,7 +776,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
         data-task-card
         data-task-id={task.id}
         data-image-drop-over={showImageDrop ? 'true' : undefined}
-        className={`group w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
+        className={`group relative w-full glass-card rounded-lg px-1.5 py-1 hover:border-primary/50 cursor-pointer ${timer.isRunning ? 'border-glow-pulse' : ''} ${isFading ? 'animate-fade-out' : ''} ${showImageDrop ? '!border-primary' : ''}`}
         onPointerDownCapture={handleCardPointerDown}
         onMouseDownCapture={armReadViewSelection}
         onClickCapture={phoneReadView ? handlePhoneClickCapture : undefined}
@@ -688,7 +794,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
               <GrowTextarea
                 ref={handleTitleMount}
                 value={editedTitle}
-                onChange={(e) => setEditedTitle(e.target.value)}
+                onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={handleTitleBlur}
                 onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
                 wrapperClassName="flex-1 min-w-0"
@@ -826,6 +932,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
             />
           </div>
         )}
+        {/* Minimal density has no meta row: the label sits on the card's lower edge, out of flow. */}
+        {autosaveLabel('absolute right-2 -bottom-2 text-[10px] leading-none px-1 rounded bg-background/80')}
       </div>
       <HandoffToAIDialog
         open={handoffOpen}
@@ -866,7 +974,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
               <GrowTextarea
                 ref={handleTitleMount}
                 value={editedTitle}
-                onChange={(e) => setEditedTitle(e.target.value)}
+                onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={handleTitleBlur}
                 onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
                 wrapperClassName="flex-1 min-w-0"
@@ -974,7 +1082,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
               <GrowTextarea
                 ref={handleDescriptionMount}
                 value={editedDescription}
-                onChange={(e) => setEditedDescription(e.target.value)}
+                onChange={(e) => handleDescriptionChange(e.target.value)}
                 onBlur={handleDescriptionBlur}
                 wrapperClassName="flex-1 min-w-0"
                 sizeClassName="text-sm py-0.5 px-1.5"
@@ -1027,7 +1135,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
 
           {/* Line 3: Priority + Status + Due Date + Timer + Photo */}
           {isExpanded && (
-            <div className="flex items-center gap-2 flex-wrap" data-third-row="true" onClick={(e) => e.stopPropagation()}>
+            <div className="relative flex items-center gap-2 flex-wrap" data-third-row="true" onClick={(e) => e.stopPropagation()}>
+              {autosaveLabel('absolute right-0 top-1/2 -translate-y-1/2')}
               <div data-description-safe-zone="true">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -1240,7 +1349,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
               <GrowTextarea
                 ref={handleTitleMount}
                 value={editedTitle}
-                onChange={(e) => setEditedTitle(e.target.value)}
+                onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={handleTitleBlur}
                 onKeyDown={(e) => e.key === 'Enter' && handleTitleBlur()}
                 wrapperClassName="flex-1 min-w-0"
@@ -1349,7 +1458,7 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
               <GrowTextarea
                 ref={handleDescriptionMount}
                 value={editedDescription}
-                onChange={(e) => setEditedDescription(e.target.value)}
+                onChange={(e) => handleDescriptionChange(e.target.value)}
                 onBlur={handleDescriptionBlur}
                 wrapperClassName="flex-1 min-w-0"
                 sizeClassName="text-sm py-0.5 px-1.5"
@@ -1401,7 +1510,8 @@ export const TaskListItem = ({ task, onUpdate, onEditTask, onViewTask, onEditTas
 
           {/* Line 3: Priority + Status + Due Date + Timer + Photo */}
           {isExpanded && (
-            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            <div className="relative flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              {autosaveLabel('absolute right-0 top-1/2 -translate-y-1/2')}
               <div data-description-safe-zone="true">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

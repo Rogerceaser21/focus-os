@@ -1335,6 +1335,7 @@ const MeetingDetail = () => {
                                 <TaskListItem
                                   task={{ ...task, sharedRecipients: taskSharedWithMap[task.id] }}
                                   onUpdate={handleSavedTaskUpdate}
+                                  autosaveText
                                   onEditTask={setEditingTask}
                                   onAssignTask={(t) => handleAssignTask(t)}
                                   onDeleteTask={handleSavedTaskDelete}

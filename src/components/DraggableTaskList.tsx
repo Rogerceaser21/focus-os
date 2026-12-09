@@ -147,6 +147,7 @@ const SortableTaskItem = ({
         <TaskListItem
           task={task}
           onUpdate={onUpdate}
+          autosaveText
           onEditTask={onEditTask}
           onViewTask={onViewTask}
           onEditTaskImages={onEditTaskImages}

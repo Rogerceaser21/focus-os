@@ -87,6 +87,7 @@ import {
 import { buildSenderSharedMaps, type RawSharedItemRow } from '@/lib/sharedItems';
 import { MAX_TASK_IMAGES, imageFileFromClipboard, toastTaskImageCap, toastTaskImagePaneOpen, toastTaskImageUploaded, uploadTaskImageWithToast } from '@/lib/taskImageAttach';
 import { deleteTaskImage } from '@/lib/taskImageStorage';
+import { onTaskTextSaved } from '@/lib/taskTextAutosave';
 import { TaskListSkeleton, AppBootSkeleton, LoadErrorPanel } from '@/components/AppSkeletons';
 
 // Special-list identity (icon + label + colour + whether Share applies). ONE
@@ -365,6 +366,15 @@ const Index = () => {
   const [loadFailed, setLoadFailed] = useState(false);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
   const allTasksRef = useRef<Task[]>([]);
+  // A3 (2026-12-09): an open task's inline title/description saves by itself (narrow PATCH, see
+  // src/lib/taskTextAutosave.ts). Keep this list's copy in step on every confirmed save, so a
+  // later full-row write from here (drag reorder, project move, the Edit pane) carries the new
+  // text and never the old one. No-op when the row already has it.
+  useEffect(() => onTaskTextSaved((taskId, column, value) => {
+    setAllTasks(prev => prev.some(t => t.id === taskId && t[column] !== value)
+      ? prev.map(t => (t.id === taskId ? { ...t, [column]: value } : t))
+      : prev);
+  }), []);
   // Arrival motion (Stage 5.1): true for the ONE commit that follows a whole-list apply (cache,
   // refetch, completed hydration). The lists read it in their layout effect and never animate that
   // commit; this layout effect (a parent's runs after its children's) clears it again.
