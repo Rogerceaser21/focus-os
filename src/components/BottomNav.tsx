@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { FolderOpen, Calendar, ListTodo, AlertTriangle, Settings, LogOut } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
+import { runOrAsk } from '@/lib/unsavedGuard';
 import SettingsDialog from '@/components/SettingsDialog';
 import { useUserPreferences, type UserPreferences } from '@/hooks/useUserPreferences';
 import { useAuth } from '@/hooks/useAuth';
@@ -124,7 +125,7 @@ const BottomNav = ({
           dataTour="logout"
           icon={<LogOut className="w-5 h-5" />}
           label="Log Out"
-          onClick={handleSignOut}
+          onClick={() => runOrAsk(handleSignOut)}
         />
       </div>
 

@@ -312,6 +312,10 @@ test.describe('phone 390x844: converted dialogs run the touch-safe path', () => 
       await addTask.locator('#title').fill(`${taskTitle} typed`);
       await expect(addTask.locator('#title')).toHaveValue(`${taskTitle} typed`);
       await page.keyboard.press('Escape');
+      // A1 (2026-12-09): with typed text, Escape first asks "Discard this task?".
+      await expect(page.getByTestId('add-task-discard-question'), 'Escape with typed text asks first').toBeVisible({ timeout: 8000 });
+      await expect(addTask, 'the question leaves Add Task open').toBeVisible();
+      await page.getByTestId('add-task-discard').click();
       await expect(addTask).toBeHidden({ timeout: 8000 });
       await page.waitForTimeout(600);
       await expectBodyClean(page, 'after Escape on Add Task');

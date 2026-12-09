@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { TouchDialog, TouchDialogContent } from '@/components/ui/touch-dialog';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,34 @@ import { useSidebar } from '@/components/ui/sidebar';
 import { SidePanel } from '@/components/SidePanel';
 import { uploadTaskImage, getImageDisplayUrl } from '@/lib/taskImageStorage';
 import { supabase } from '@/integrations/supabase/client';
+import { UNSAFE_NavigationContext } from 'react-router-dom';
+import { setUnsavedAsker } from '@/lib/unsavedGuard';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+
+// Save timing (task A1). Shipped defaults: each save attempt gets 10 s; after a failed or
+// unanswered attempt the next one waits 2, 5, 10, 30 s, then every 60 s. Specs may override
+// them through window.__focusosAddTaskTiming (read once, the first time a save starts).
+interface SaveTiming { timeoutMs: number; delaysMs: number[] }
+const DEFAULT_TIMING: SaveTiming = { timeoutMs: 10_000, delaysMs: [2_000, 5_000, 10_000, 30_000, 60_000] };
+let timingCache: SaveTiming | null = null;
+const saveTiming = (): SaveTiming => {
+  if (timingCache) return timingCache;
+  const o = (typeof window !== 'undefined' ? (window as any).__focusosAddTaskTiming : null) || {};
+  timingCache = {
+    timeoutMs: typeof o.timeoutMs === 'number' ? o.timeoutMs : DEFAULT_TIMING.timeoutMs,
+    delaysMs: Array.isArray(o.delaysMs) && o.delaysMs.length ? o.delaysMs : DEFAULT_TIMING.delaysMs,
+  };
+  return timingCache;
+};
 
 interface Project {
   id: string;
@@ -26,10 +54,11 @@ interface Project {
 }
 
 interface AddTaskDialogProps {
-  // Returns true only when the row was really saved. AddTaskDialog awaits this
-  // before clearing the form/closing/toasting; false keeps the dialog open with
-  // everything the user typed intact and shows an inline error instead.
-  onAddTask: (task: Task) => Promise<boolean>;
+  // Returns true only when the row was really saved (a duplicate-key reply for the
+  // task's own id counts as saved: an earlier attempt landed). AddTaskDialog bounds
+  // each call to 10 s, aborts `signal` when it gives up, and retries with the SAME
+  // task id until a call returns true; the panel never closes before that.
+  onAddTask: (task: Task, opts?: { signal?: AbortSignal }) => Promise<boolean>;
   selectedProjectId?: string | null;
   selectedSpecialList?: string | null;
   projects?: Project[];
@@ -70,17 +99,31 @@ export const AddTaskDialog = ({
   const prevSidebarOpen = useRef<boolean | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // Save engine (task A1). `phase`: idle (nothing pending), saving (an attempt is in
+  // flight), retrying (waiting for the next attempt). `failed` is set by the NEWEST
+  // attempt only and drives the "Not saved, retrying" label. While a save is pending the
+  // fields are read-only, so what is confirmed saved is exactly what is on screen.
+  const [phase, setPhase] = useState<'idle' | 'saving' | 'retrying'>('idle');
+  const [failed, setFailed] = useState(false);
+  const pendingRef = useRef<Task | null>(null);
+  const attemptRef = useRef(0);
+  const retryIndexRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const attemptStartedAtRef = useRef(0);
+  const onAddTaskRef = useRef(onAddTask);
+  onAddTaskRef.current = onAddTask;
+  // "Discard this task?" question: open flag, and what to do after Discard.
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const afterDiscardRef = useRef<(() => void) | null>(null);
+  const saving = phase === 'saving';
+  const pending = phase !== 'idle';
 
   const MAX_IMAGES = 8;
 
-  // Clear the inline save error the moment the user edits anything, so a retry
-  // never sits behind a stale message once they've changed the form.
-  useEffect(() => {
-    setSaveError(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title, description, priority, status, startDate, endDate, dueDate, images, projectId]);
+  // Unconfirmed text: the panel is open and holds something the person typed or added
+  // (the auto-filled Today due date does not count), or a save is still pending.
+  const unsaved = open && (pending || title.trim() !== '' || description.trim() !== '' || images.length > 0);
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setUserId(data.user?.id ?? null));
@@ -203,17 +246,127 @@ export const AddTaskDialog = ({
     setViewerOpen(true);
   };
 
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+  };
+
+  const resetForm = () => {
+    setTitle('');
+    setDescription('');
+    setPriority('medium');
+    setStatus('todo');
+    setStartDate(undefined);
+    setEndDate(undefined);
+    setDueDate(undefined);
+    setImages([]);
+    setProjectId(selectedProjectId || undefined);
+  };
+
+  // Stop everything pending: later replies of any attempt are ignored from here on.
+  const stopPending = () => {
+    pendingRef.current = null;
+    attemptRef.current += 1;
+    clearRetryTimer();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    retryIndexRef.current = 0;
+    setPhase('idle');
+    setFailed(false);
+  };
+
+  const runAttempt = () => {
+    const task = pendingRef.current;
+    if (!task) return;
+    clearRetryTimer();
+    abortRef.current?.abort();
+    const n = ++attemptRef.current;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    attemptStartedAtRef.current = Date.now();
+    setPhase('saving');
+    const { timeoutMs } = saveTiming();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const call = onAddTaskRef.current(task, { signal: ctrl.signal }).then(
+      (ok) => (ok ? 'ok' as const : 'fail' as const),
+      () => 'fail' as const,
+    );
+    Promise.race([call, timedOut]).then((result) => {
+      clearTimeout(timer);
+      // Only the newest attempt may change what the panel shows.
+      if (n !== attemptRef.current || pendingRef.current !== task) return;
+      if (result === 'ok') {
+        pendingRef.current = null;
+        abortRef.current = null;
+        retryIndexRef.current = 0;
+        setPhase('idle');
+        setFailed(false);
+        // A panel that has left the screen must not close whatever Add Task is open now.
+        if (mountedRef.current) {
+          resetForm();
+          setOpen(false);
+        }
+        toast.success('Task created successfully');
+        return;
+      }
+      ctrl.abort();
+      setFailed(true);
+      setPhase('retrying');
+      const { delaysMs } = saveTiming();
+      const delay = delaysMs[Math.min(retryIndexRef.current, delaysMs.length - 1)];
+      retryIndexRef.current += 1;
+      retryTimerRef.current = setTimeout(runAttempt, delay);
+    });
+  };
+  const runAttemptRef = useRef(runAttempt);
+  runAttemptRef.current = runAttempt;
+
+  // Network back or the page visible again (a Mac waking up): try at once instead of
+  // waiting for the next delay. Two events arriving together start one attempt.
+  useEffect(() => {
+    if (!pending) return;
+    const now = () => {
+      if (!pendingRef.current) return;
+      if (Date.now() - attemptStartedAtRef.current < 500) return;
+      runAttemptRef.current();
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') now(); };
+    window.addEventListener('online', now);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', now);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [pending]);
+
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // No unmount clean-up on purpose: if the panel leaves the screen while a save is pending
+  // (a window resized across the phone/desktop size, browser Back), the retry loop runs on
+  // with the same task id until the row is saved ("Task created successfully" still shows).
+  // Only Discard stops a pending save.
+
   const handleSubmit = async () => {
     if (!title.trim()) {
       toast.error('Please enter a task title');
       return;
     }
-    if (saving) return; // guard: button is disabled while saving, but belt and braces
+    if (pending) {
+      // "Retry now" while waiting for the next attempt.
+      if (phase === 'retrying') runAttempt();
+      return;
+    }
 
-    setSaveError(null);
-    setSaving(true);
-
-    const newTask: Task = {
+    // One id for this task across every attempt, so a retry after a lost reply can
+    // never create a second row.
+    pendingRef.current = {
       id: crypto.randomUUID(),
       title,
       description,
@@ -229,36 +382,87 @@ export const AddTaskDialog = ({
       },
       projectId: projectId || selectedProjectId || undefined,
     };
+    retryIndexRef.current = 0;
+    setFailed(false);
+    runAttempt();
+  };
 
-    const ok = await onAddTask(newTask);
-
-    setSaving(false);
-
-    if (!ok) {
-      // Row never landed: keep every field exactly as typed and let the user retry.
-      setSaveError("Couldn't save. Try again.");
-      return;
-    }
-
-    setTitle('');
-    setDescription('');
-    setPriority('medium');
-    setStatus('todo');
-    setStartDate(undefined);
-    setEndDate(undefined);
-    setDueDate(undefined);
-    setImages([]);
-    setProjectId(selectedProjectId || undefined);
+  // Every close (X, Cancel, Escape, a tap on the dim) comes through here: with unconfirmed
+  // text the panel asks first.
+  const askThen = (proceed: () => void) => {
+    afterDiscardRef.current = proceed;
+    setConfirmOpen(true);
+  };
+  const requestClose = () => {
+    if (unsaved) askThen(() => {});
+    else setOpen(false);
+  };
+  const handleOpenChange = (next: boolean) => {
+    if (next) setOpen(true);
+    else requestClose();
+  };
+  const discardAndProceed = () => {
+    const proceed = afterDiscardRef.current;
+    afterDiscardRef.current = null;
+    setConfirmOpen(false);
+    stopPending();
+    resetForm();
     setOpen(false);
+    proceed?.();
+  };
 
-    toast.success('Task created successfully');
+  // While unsaved: other parts of the app ask before replacing the panel, in-app
+  // navigation to another page asks first, and a reload or tab close gets the browser's
+  // own warning.
+  const askThenRef = useRef(askThen);
+  askThenRef.current = askThen;
+  const { navigator } = useContext(UNSAFE_NavigationContext);
+  useEffect(() => {
+    if (!unsaved) return;
+    setUnsavedAsker((proceed) => askThenRef.current(proceed));
+    const nav = navigator as any;
+    const origPush = nav.push;
+    const origReplace = nav.replace;
+    const leaves = (to: any) => {
+      const path = typeof to === 'string' ? to.split(/[?#]/)[0] : to?.pathname;
+      return !!path && path !== window.location.pathname;
+    };
+    const wrap = (orig: (...a: any[]) => void) => function (this: any, to: any, ...rest: any[]) {
+      if (leaves(to)) {
+        askThenRef.current(() => orig.call(nav, to, ...rest));
+        return;
+      }
+      return orig.call(nav, to, ...rest);
+    };
+    if (typeof origPush === 'function') nav.push = wrap(origPush);
+    if (typeof origReplace === 'function') nav.replace = wrap(origReplace);
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      setUnsavedAsker(null);
+      if (typeof origPush === 'function') nav.push = origPush;
+      if (typeof origReplace === 'function') nav.replace = origReplace;
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [unsaved, navigator]);
+
+  // Desktop panel: Escape with the focus inside the panel closes it (asking first when
+  // unsaved). Keys from portalled menus (Select, date picker) are not inside the panel.
+  const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (!e.currentTarget.contains(e.target as Node)) return;
+    e.preventDefault();
+    requestClose();
   };
 
   const formContent = (
     <div className="space-y-4">
       <div>
         <Label htmlFor="title">Title *</Label>
-        <Input ref={titleInputRef} id="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Task title" />
+        <Input ref={titleInputRef} id="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Task title" readOnly={pending} />
       </div>
 
       <div>
@@ -269,6 +473,7 @@ export const AddTaskDialog = ({
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Task description"
           rows={3}
+          readOnly={pending}
         />
       </div>
 
@@ -277,7 +482,7 @@ export const AddTaskDialog = ({
           <Label htmlFor="project" className="text-xs">
             Project
           </Label>
-          <Select value={projectId || 'none'} onValueChange={(v) => setProjectId(v === 'none' ? undefined : v)}>
+          <Select disabled={pending} value={projectId || 'none'} onValueChange={(v) => setProjectId(v === 'none' ? undefined : v)}>
             <SelectTrigger id="project" className="text-xs h-9">
               <SelectValue placeholder="None" />
             </SelectTrigger>
@@ -299,7 +504,7 @@ export const AddTaskDialog = ({
           <Label htmlFor="priority" className="text-xs">
             Priority
           </Label>
-          <Select value={priority} onValueChange={(v) => setPriority(v as TaskPriority)}>
+          <Select disabled={pending} value={priority} onValueChange={(v) => setPriority(v as TaskPriority)}>
             <SelectTrigger id="priority" className="text-xs h-9">
               <SelectValue />
             </SelectTrigger>
@@ -316,7 +521,7 @@ export const AddTaskDialog = ({
           <Label htmlFor="status" className="text-xs">
             Status
           </Label>
-          <Select value={status} onValueChange={(v) => setStatus(v as TaskStatus)}>
+          <Select disabled={pending} value={status} onValueChange={(v) => setStatus(v as TaskStatus)}>
             <SelectTrigger id="status" className="text-xs h-9">
               <SelectValue />
             </SelectTrigger>
@@ -334,7 +539,7 @@ export const AddTaskDialog = ({
           <Label className="text-xs">Start Date</Label>
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="outline" className="w-full justify-start text-left font-normal text-xs h-9 px-2">
+              <Button variant="outline" disabled={pending} className="w-full justify-start text-left font-normal text-xs h-9 px-2">
                 <CalendarIcon className="mr-1 h-3 w-3 flex-shrink-0" />
                 <span className="truncate">{startDate ? format(startDate, 'MMM d') : 'Pick'}</span>
               </Button>
@@ -349,7 +554,7 @@ export const AddTaskDialog = ({
           <Label className="text-xs">End Date</Label>
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="outline" className="w-full justify-start text-left font-normal text-xs h-9 px-2">
+              <Button variant="outline" disabled={pending} className="w-full justify-start text-left font-normal text-xs h-9 px-2">
                 <CalendarIcon className="mr-1 h-3 w-3 flex-shrink-0" />
                 <span className="truncate">{endDate ? format(endDate, 'MMM d') : 'Pick'}</span>
               </Button>
@@ -364,7 +569,7 @@ export const AddTaskDialog = ({
           <Label className="text-xs">Due Date</Label>
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="outline" className="w-full justify-start text-left font-normal text-xs h-9 px-2">
+              <Button variant="outline" disabled={pending} className="w-full justify-start text-left font-normal text-xs h-9 px-2">
                 <CalendarIcon className="mr-1 h-3 w-3 flex-shrink-0" />
                 <span className="truncate">{dueDate ? format(dueDate, 'MMM d') : 'Pick'}</span>
               </Button>
@@ -391,6 +596,7 @@ export const AddTaskDialog = ({
                   />
                   <button
                     type="button"
+                    disabled={pending}
                     onClick={() => handleRemoveImage(idx)}
                     className="absolute top-1 right-1 bg-destructive text-destructive-foreground rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs"
                   >
@@ -414,7 +620,7 @@ export const AddTaskDialog = ({
             variant="outline"
             onClick={() => fileInputRef.current?.click()}
             className="w-full"
-            disabled={images.length >= MAX_IMAGES || uploading}
+            disabled={images.length >= MAX_IMAGES || uploading || pending}
           >
             📁 Choose from Gallery ({images.length}/{MAX_IMAGES})
           </Button>
@@ -423,21 +629,38 @@ export const AddTaskDialog = ({
       </div>
 
       <div className="flex flex-col items-end gap-2 pt-4">
-        {saveError && (
-          <p data-testid="add-task-save-error" className="text-sm text-destructive">
-            {saveError}
+        {failed && (
+          <p data-testid="add-task-save-status" role="status" className="text-sm text-destructive">
+            Not saved, retrying
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => setOpen(false)}>
+          <Button variant="outline" onClick={requestClose}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={uploading || saving}>
-            {uploading ? 'Uploading...' : saving ? 'Saving...' : 'Create Task'}
+          <Button onClick={handleSubmit} disabled={uploading || saving} data-testid="add-task-submit">
+            {uploading ? 'Uploading...' : saving ? 'Saving...' : phase === 'retrying' ? 'Retry now' : 'Create Task'}
           </Button>
         </div>
       </div>
     </div>
+  );
+
+  const discardQuestion = (
+    <AlertDialog open={confirmOpen} onOpenChange={(o) => { if (!o) { setConfirmOpen(false); afterDiscardRef.current = null; } }}>
+      <AlertDialogContent data-testid="add-task-discard-question">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Discard this task?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {pending ? 'It is not saved yet and is still being retried.' : 'What you typed is not saved yet.'}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel data-testid="add-task-keep-editing">Keep editing</AlertDialogCancel>
+          <AlertDialogAction data-testid="add-task-discard" onClick={discardAndProceed}>Discard</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 
   const imageViewer = viewerOpen ? (
@@ -460,7 +683,7 @@ export const AddTaskDialog = ({
   if (isMobile) {
     return (
       <>
-        <TouchDialog open={open} onOpenChange={setOpen}>
+        <TouchDialog open={open} onOpenChange={handleOpenChange}>
           {showTrigger && <DialogTrigger asChild>{triggerButton}</DialogTrigger>}
           <TouchDialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto sm:rounded-lg w-full sm:max-w-2xl mx-0 sm:mx-auto p-4 sm:p-6">
             <DialogHeader>
@@ -469,6 +692,7 @@ export const AddTaskDialog = ({
             {formContent}
           </TouchDialogContent>
         </TouchDialog>
+        {discardQuestion}
         {imageViewer}
       </>
     );
@@ -478,10 +702,11 @@ export const AddTaskDialog = ({
     return (
       <>
         {open && (
-          <SidePanel open={open} onClose={() => setOpen(false)} title="Create New Task">
-            {formContent}
+          <SidePanel open={open} onClose={requestClose} title="Create New Task">
+            <div onKeyDown={handlePanelKeyDown}>{formContent}</div>
           </SidePanel>
         )}
+        {discardQuestion}
         {imageViewer}
       </>
     );

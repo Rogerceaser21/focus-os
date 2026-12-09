@@ -23,6 +23,12 @@
 //   (c) no interception -> the ordinary path: dialog closes, success toast,
 //       exactly one row.
 //
+// A1 (2026-12-09) re-pointed: a failed save no longer shows "Couldn't save. Try again." and
+// waits for a click. The panel says "Not saved, retrying" (data-testid add-task-save-status),
+// keeps every field and retries by itself with the same task id. Same intent: never lie
+// about success; a 401 then a good retry = exactly one row. Case (a) closes the page before
+// it lifts its 401 route, so no automatic retry can land a row after the cleanup.
+//
 // Run: cd /Users/igor/Developer/focus-os/.claude/worktrees/graph-a && PW_PORT=8094 npx playwright test tests/desktop-add-task-save.spec.ts --project=desktop-mouse
 import { test, expect, type Page, type APIRequestContext, type Route } from '@playwright/test';
 
@@ -183,7 +189,7 @@ const successToastAppeared = async (page: Page, ms: number): Promise<boolean> =>
 };
 
 test.describe('Add Task never reports success on a failed save', () => {
-  test('(a) every insert fails auth -> dialog stays open, title intact, inline error shown, no row lands', async ({ page, request }) => {
+  test('(a) every insert fails auth -> dialog stays open, title intact, "Not saved, retrying" shown, no row lands', async ({ page, request }) => {
     test.setTimeout(120_000);
     const s = await restSignIn(request);
     const title = `zz addtask ${Date.now()}`;
@@ -198,10 +204,10 @@ test.describe('Add Task never reports success on a failed save', () => {
       await createTaskButton(page).click();
 
       // The dialog must never close, the title must never be cleared, and the
-      // inline error must appear.
-      await expect(page.getByTestId('add-task-save-error'), 'the inline save error must appear').toBeVisible({ timeout: 15000 });
+      // "Not saved, retrying" label must appear.
+      await expect(page.getByTestId('add-task-save-status'), 'the "Not saved, retrying" label must appear').toHaveText('Not saved, retrying', { timeout: 15000 });
       await expect(titleInput, 'the typed title must survive a failed save').toHaveValue(title);
-      await expect(createTaskButton(page), 'the Create Task button must be visible again (dialog still open)').toBeVisible();
+      await expect(page.getByTestId('add-task-submit'), 'the save button must still be there (dialog still open)').toBeVisible();
 
       expect(await successToastAppeared(page, 3000), 'no success toast may ever appear on a failed save').toBe(false);
 
@@ -213,7 +219,9 @@ test.describe('Add Task never reports success on a failed save', () => {
     } catch (e) {
       bodyError = e as Error;
     } finally {
-      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+      // Close the page BEFORE lifting the 401 route: the panel keeps retrying, and a retry
+      // that reached the live backend after the cleanup would leave a row behind.
+      await page.close().catch(() => {});
       const leaks = await cleanupTitle(request, s, title);
       if (bodyError) {
         if (leaks.length) bodyError.message = `${bodyError.message}\n[cleanup leaks] ${leaks.join('; ')}`;

@@ -12,6 +12,7 @@ import { TaskListItem } from '@/components/TaskListItem';
 import { GanttChart } from '@/components/GanttChart';
 import { TimeTrackingChart } from '@/components/TimeTrackingChart';
 import { AddTaskDialog } from '@/components/AddTaskDialog';
+import { runOrAsk } from '@/lib/unsavedGuard';
 import { ProjectSidebar } from '@/components/ProjectSidebar';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -271,13 +272,23 @@ const Index = () => {
   };
   const [editHighlight, setEditHighlight] = useState<{ target: 'images' | 'dates'; nonce: number } | null>(null);
   useEffect(() => { if (!editingTask) setEditHighlight(null); }, [editingTask]);
+  // A1: on desktop the Edit pane takes the Add Task panel's place; with unsaved text in Add
+  // Task the panel asks first (src/lib/unsavedGuard.ts).
+  const openEditTask = (task: Task | null) => {
+    if (!task) { setEditingTask(null); return; }
+    runOrAsk(() => setEditingTask(task));
+  };
   const handleEditTaskImages = (task: Task) => {
-    setEditHighlight(prev => ({ target: 'images', nonce: (prev?.nonce ?? 0) + 1 }));
-    setEditingTask(task);
+    runOrAsk(() => {
+      setEditHighlight(prev => ({ target: 'images', nonce: (prev?.nonce ?? 0) + 1 }));
+      setEditingTask(task);
+    });
   };
   const handleEditTaskDates = (task: Task) => {
-    setEditHighlight(prev => ({ target: 'dates', nonce: (prev?.nonce ?? 0) + 1 }));
-    setEditingTask(task);
+    runOrAsk(() => {
+      setEditHighlight(prev => ({ target: 'dates', nonce: (prev?.nonce ?? 0) + 1 }));
+      setEditingTask(task);
+    });
   };
   // Phone read view (Stage 4, 2026-12-05): below 768 px one tap on a task opens a read-only bottom
   // sheet (TaskReadSheet), not the Edit form. Only the id and the open flag are state; the task shown
@@ -1744,14 +1755,26 @@ https://www.skyscanner.com`,
       || (typeof err.message === 'string' && err.message.includes('JWT'))
     );
 
-  const handleAddTask = async (newTask: Task): Promise<boolean> => {
+  // A1 (2026-12-09): the id comes from the Add Task panel and is the same on every retry,
+  // so a retry after a lost reply can never create a second row; a duplicate-key reply
+  // for that id means an earlier attempt landed and counts as saved. `signal` lets the
+  // panel abandon an attempt that got no answer in 10 s.
+  // PostgREST's reply when a row with this primary key already exists (live probe 2026-12-09:
+  // 409, code 23505, message names "focusos_tasks_pkey"). Any other unique clash is a failure.
+  const isOwnIdDuplicate = (err: any): boolean =>
+    !!err && err.code === '23505'
+    && /focusos_tasks_pkey|\(id\)/.test(`${err.message ?? ''} ${err.details ?? ''}`);
+
+  const handleAddTask = async (newTask: Task, opts?: { signal?: AbortSignal }): Promise<boolean> => {
     // Silent drop on a missing user is still a drop, but now the dialog sees it as a
-    // failure (stays open, shows the inline error) instead of reporting success.
+    // failure (stays open, keeps retrying) instead of reporting success.
     if (!user) return false;
 
     await ensureSession();
 
-    const insertTask = () => (supabase as any).from('focusos_tasks').insert({
+    const insertTask = () => {
+      const q = (supabase as any).from('focusos_tasks').insert({
+      id: newTask.id,
       user_id: user.id,
       project_id: newTask.projectId || null,
       title: newTask.title,
@@ -1764,7 +1787,9 @@ https://www.skyscanner.com`,
       images: newTask.images || [],
       timer_total_seconds: 0,
       timer_is_running: false
-    }).select().single();
+    }).select();
+      return (opts?.signal ? q.abortSignal(opts.signal) : q).single();
+    };
 
     let { data, error, status: httpStatus } = await insertTask();
 
@@ -1776,9 +1801,18 @@ https://www.skyscanner.com`,
       ({ data, error, status: httpStatus } = await insertTask());
     }
 
+    if (isOwnIdDuplicate(error)) {
+      // The row with this id is already there: an earlier attempt landed but its
+      // reply was lost. Saved; show the task from what was sent.
+      if (!hydratedImagesRef.current) hydratedImagesRef.current = new Map();
+      hydratedImagesRef.current.set(newTask.id, newTask.images || []);
+      setAllTasks(prev => prev.some(t => t.id === newTask.id) ? prev : [...prev, newTask]);
+      return true;
+    }
+
     if (error) {
       console.error('Failed to create task:', error);
-      return false; // no toast here; the dialog shows the inline error
+      return false; // no toast here; the panel says "Not saved, retrying" and retries
     }
 
     // Optimistic insert as a safety net in case realtime is briefly disconnected.
@@ -3712,7 +3746,7 @@ https://www.skyscanner.com`,
                   tasks={sortedTasks.filter(t => t.status !== 'completed')}
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
-                  onEditTask={setEditingTask}
+                  onEditTask={openEditTask}
                   onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
@@ -3737,7 +3771,7 @@ https://www.skyscanner.com`,
                   tasks={sortedTasks.filter(t => t.status === 'todo')}
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
-                  onEditTask={setEditingTask}
+                  onEditTask={openEditTask}
                   onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
@@ -3762,7 +3796,7 @@ https://www.skyscanner.com`,
                   tasks={sortedTasks.filter(t => t.status === 'in-progress')}
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
-                  onEditTask={setEditingTask}
+                  onEditTask={openEditTask}
                   onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
@@ -3787,7 +3821,7 @@ https://www.skyscanner.com`,
                   tasks={sortedTasks.filter(t => t.status === 'completed')}
                   onUpdate={handleUpdateTask}
                   onBatchUpdate={handleBatchUpdateTasks}
-                  onEditTask={setEditingTask}
+                  onEditTask={openEditTask}
                   onViewTask={openReadView}
                   onEditTaskImages={handleEditTaskImages}
                   onEditTaskDates={handleEditTaskDates}
@@ -3824,19 +3858,19 @@ https://www.skyscanner.com`,
               {renderProjectBar()}
 
               <TabsContent value="all" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status !== 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status !== 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={openEditTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="todo" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'todo').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'todo').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={openEditTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="in-progress" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'in-progress').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'in-progress').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={openEditTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
 
               <TabsContent value="completed" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
-                {sortedTasks.filter(t => t.status === 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={setEditingTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
+                {sortedTasks.filter(t => t.status === 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={openEditTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
             </Tabs> : viewMode === 'gantt' ? <div className="flex-initial min-h-0 lg-content">
               <GanttChart 
@@ -3855,7 +3889,7 @@ https://www.skyscanner.com`,
                 projects={projects}
                 groupBy={ganttGroupBy}
                 userId={user?.id}
-                onTaskClick={setEditingTask}
+                onTaskClick={openEditTask}
                 onAddTask={handleAddTask}
                 onOpenAddTask={() => handleAddTaskDialogOpen(true)}
               />

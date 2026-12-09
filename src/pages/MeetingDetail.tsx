@@ -645,9 +645,12 @@ const MeetingDetail = () => {
     }
   };
 
-  const handleAddTask = async (newTask: Task): Promise<boolean> => {
+  // A1 (2026-12-09): the Add Task panel retries with the same task id, so the insert sends
+  // that id and a duplicate-key reply (an earlier attempt landed) counts as saved.
+  const handleAddTask = async (newTask: Task, opts?: { signal?: AbortSignal }): Promise<boolean> => {
     if (!user || !id) return false;
-    const { data, error } = await (supabase as any).from('focusos_tasks').insert({
+    let q = (supabase as any).from('focusos_tasks').insert({
+      id: newTask.id,
       user_id: user.id,
       meeting_id: id,
       project_id: newTask.projectId || null,
@@ -661,10 +664,17 @@ const MeetingDetail = () => {
       images: newTask.images || [],
       timer_total_seconds: 0,
       timer_is_running: false,
-    }).select().single();
+    }).select();
+    if (opts?.signal) q = q.abortSignal(opts.signal);
+    const { data, error } = await q.single();
+    // Primary-key clash only (409, code 23505, "focusos_tasks_pkey"): an earlier attempt landed.
+    if (error && error.code === '23505' && /focusos_tasks_pkey|\(id\)/.test(`${error.message ?? ''} ${error.details ?? ''}`)) {
+      setSavedTasks(prev => prev.some(t => t.id === newTask.id) ? prev : [newTask, ...prev]);
+      return true;
+    }
     if (error) {
       console.error('Failed to create task:', error);
-      return false; // no toast here; AddTaskDialog shows the inline error
+      return false; // no toast here; AddTaskDialog says "Not saved, retrying" and retries
     }
     if (data) {
       const inserted = mapDbTaskToTask(data);
