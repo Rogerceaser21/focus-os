@@ -29,7 +29,7 @@ const Face = ({ person }: { person: DirectoryPerson }) =>
   person.photoUrl ? (
     <img src={person.photoUrl} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" referrerPolicy="no-referrer" />
   ) : (
-    <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-medium text-primary">
+    <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-medium text-foreground">
       {initials(person.name)}
     </span>
   );
@@ -180,11 +180,21 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
 
     return (
       <div className="space-y-1.5">
+        {/* ONE field box that looks exactly like the dialog's "Add a note" textarea (ui/textarea
+            classes, plus the glass dialog rule in index.css: 14 px, --chip fill, --chip-brd edge,
+            ring edge on focus). The fill variant restates that rule at the SAME weight as the
+            textarea's (.liquid-glass div.x = 0,2,1): it beats the plain .bg-background veil but
+            loses to the wallpaper veils (Plain, Van Gogh, My Photo), exactly as the textarea does. */}
         <div
           className={cn(
-            'flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 text-base ring-offset-background',
-            'focus-within:border-ring focus-within:shadow-[inset_0_0_0_1px_hsl(var(--ring))]',
-            error ? 'border-destructive' : 'border-input',
+            'flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-base ring-offset-background',
+            '[.liquid-glass_div&]:bg-[var(--chip)]',
+            error
+              ? 'border-destructive focus-within:shadow-[inset_0_0_0_1px_hsl(var(--destructive))]'
+              : cn(
+                  'border-input focus-within:border-ring focus-within:shadow-[inset_0_0_0_1px_hsl(var(--ring))]',
+                  '[.liquid-glass_[role=dialog]_&]:border-[color:var(--chip-brd)] [.liquid-glass_[role=dialog]_&:focus-within]:border-ring',
+                ),
           )}
           onClick={(e) => {
             if (e.target === e.currentTarget) inputRef.current?.focus();
@@ -216,7 +226,8 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
           <input
             ref={inputRef}
             id={id}
-            type="email"
+            type="text"
+            inputMode="email"
             role="combobox"
             aria-expanded={open}
             aria-controls={listId}
@@ -224,12 +235,17 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
             aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? errId : undefined}
-            autoComplete="email"
+            // No AutoFill pop-up over our own list: a text field (inputMode keeps the phone's @
+            // keyboard) whose id, name and placeholder never say "email"/"mail".
+            autoComplete="off"
+            data-form-type="other"
+            data-1p-ignore
+            data-lpignore="true"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             enterKeyHint="done"
-            placeholder={chips.length === 0 ? 'Type a name or email' : ''}
+            placeholder={chips.length === 0 ? 'Type a name or someone@ais.ae' : ''}
             disabled={disabled}
             value={query}
             onChange={(e) => {
@@ -247,7 +263,12 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
               // stays in the box with a message.
               if (query.trim()) commitText(query);
             }}
-            className="min-w-[10rem] flex-1 bg-transparent py-0.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+            // Inline on purpose: the glass theme's dialog rules (index.css "dialog + panel form
+            // polish") give EVERY dialog input and [role=combobox] a --chip fill, edge and 14 px
+            // radius, and they out-rank utility classes. This input lives inside the field box
+            // above, so it must have no box of its own (Igor, 10 Dec: the grey pill beside the caret).
+            style={{ background: 'transparent', border: 0, borderRadius: 0, boxShadow: 'none', outline: 'none' }}
+            className="min-w-[10rem] flex-1 bg-transparent py-0 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           />
         </div>
 
@@ -269,15 +290,20 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseMove={() => active !== i && setActive(i)}
                 onClick={() => pick(p)}
+                // ONE highlight state, the same for mouse-over and keyboard: `active` (onMouseMove sets
+                // it, never CSS :hover, so a list that opens under a still pointer highlights
+                // nothing and Enter still commits the typed text). A light accent tint with normal
+                // text: the menu's solid accent + accent-foreground reads below 4.5:1 in several
+                // themes (white on orange 3.4, on blue 4.0), so this one look passes in all of them.
                 className={cn(
-                  'flex min-h-11 cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5',
-                  i === active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
+                  'flex min-h-11 cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5 text-foreground',
+                  i === active && 'bg-accent/15',
                 )}
               >
                 <Face person={p} />
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-medium">{p.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{p.email}</span>
+                  <span className={cn('block truncate text-xs', i === active ? 'text-foreground/80' : 'text-muted-foreground')}>{p.email}</span>
                 </span>
               </li>
             ))}

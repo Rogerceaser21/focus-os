@@ -115,7 +115,8 @@ export function shareManyCases(test: Test, opts: { touch: boolean }) {
     // ARIA wiring
     await expect(field).toHaveAttribute('aria-autocomplete', 'list');
     await expect(field).toHaveAttribute('aria-expanded', 'false');
-    expect(await field.getAttribute('autocomplete')).not.toBe('off');
+    // autocomplete off + type text: no browser AutoFill pop-up over our own list (a4d39db5).
+    await expect(field).toHaveAttribute('autocomplete', 'off');
 
     await field.click();
     await field.pressSequentially('dav');

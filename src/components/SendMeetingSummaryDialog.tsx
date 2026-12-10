@@ -86,10 +86,10 @@ export const SendMeetingSummaryDialog = ({ meetingId, meetingTitle, hasRecording
 
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="meeting-recipient-email">Recipients</Label>
+            <Label htmlFor="meeting-recipients">Recipients</Label>
             <RecipientPicker
               ref={pickerRef}
-              id="meeting-recipient-email"
+              id="meeting-recipients"
               chips={chips}
               onChipsChange={setChips}
               query={query}
