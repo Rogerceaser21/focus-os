@@ -245,7 +245,7 @@ export const RecipientPicker = forwardRef<RecipientPickerHandle, RecipientPicker
             autoCorrect="off"
             spellCheck={false}
             enterKeyHint="done"
-            placeholder={chips.length === 0 ? 'Type a name or someone@ais.ae' : ''}
+            placeholder={chips.length === 0 ? 'Type a name' : ''}
             disabled={disabled}
             value={query}
             onChange={(e) => {

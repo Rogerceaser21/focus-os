@@ -174,4 +174,7 @@ test('no browser AutoFill hints on the recipients field', async ({ page }) => {
     const v = ((await field.getAttribute(attr)) ?? '').toLowerCase();
     expect(v, `${attr}="${v}"`).not.toMatch(/mail/);
   }
+  // Placeholder is plain words: no "@", no "mail", no domain (AutoFill keys on those).
+  await expect(field).toHaveAttribute('placeholder', 'Type a name');
+  expect((await field.getAttribute('placeholder')) ?? '').not.toMatch(/@|ais\.ae/i);
 });
