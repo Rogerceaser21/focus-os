@@ -1,11 +1,10 @@
 import { assertEquals, assert } from "https://deno.land/std@0.190.0/testing/asserts.ts";
 import {
-  buildDirectoryQuery,
   cleanQuery,
   DIRECTORY_SCOPE,
   handleDirectorySearch,
   isStudentEmail,
-  mapUsers,
+  mapPeople,
   signServiceAccountJwt,
   type Deps,
 } from "./logic.ts";
@@ -18,7 +17,7 @@ function deps(email: string | null, users: unknown[] = [], calls: string[] = [])
   return {
     corsHeaders: cors,
     authenticate: () => Promise.resolve({ email }),
-    listUsers: (q) => {
+    searchPeople: (q) => {
       calls.push(q);
       return Promise.resolve(users);
     },
@@ -45,11 +44,18 @@ Deno.test("an unauthenticated refusal from the gate is passed through", async ()
   assertEquals((await handleDirectorySearch(post({ query: "dav" }), d)).status, 401);
 });
 
+const P = (email: string, name?: string, photo?: string) => ({
+  resourceName: "people/1",
+  names: name ? [{ displayName: name }] : undefined,
+  emailAddresses: [{ value: email, metadata: { primary: true } }],
+  photos: photo ? [{ url: photo, metadata: { primary: true } }] : undefined,
+});
+
 Deno.test("student filter: digits-only local part never returned", async () => {
   const users = [
-    { primaryEmail: "12345678@ais.ae", name: { fullName: "Pupil One" } },
-    { primaryEmail: "david.smith@ais.ae", name: { fullName: "David Smith" }, thumbnailPhotoUrl: "https://p/x.jpg" },
-    { primaryEmail: "7a@ais.ae", name: { fullName: "Mixed" } },
+    P("12345678@ais.ae", "Pupil One"),
+    P("david.smith@ais.ae", "David Smith", "https://p/x.jpg"),
+    P("7a@ais.ae", "Mixed"),
   ];
   const res = await handleDirectorySearch(post({ query: "dav" }), deps("igor.sesar@ais.ae", users));
   assertEquals(res.status, 200);
@@ -62,19 +68,38 @@ Deno.test("student filter: digits-only local part never returned", async () => {
   assert(!isStudentEmail("a1@ais.ae"));
 });
 
-Deno.test("mapping: max 8, dedupe, drops non-ais, suspended and http photos", () => {
-  const users = Array.from({ length: 12 }, (_, i) => ({ primaryEmail: `t${i}x@ais.ae`, name: { fullName: `T ${i}` } }));
-  assertEquals(mapUsers(users).length, 8);
-  const m = mapUsers([
-    { primaryEmail: "A@ais.ae", name: { fullName: "A" } },
-    { primaryEmail: "a@ais.ae", name: { fullName: "A again" } },
-    { primaryEmail: "b@other.com", name: { fullName: "B" } },
-    { primaryEmail: "s@ais.ae", suspended: true },
-    { primaryEmail: "p@ais.ae", thumbnailPhotoUrl: "http://insecure/p.jpg" },
+Deno.test("mapping: max 8, dedupe, drops non-ais and http photos", () => {
+  const users = Array.from({ length: 12 }, (_, i) => P(`t${i}x@ais.ae`, `T ${i}`));
+  assertEquals(mapPeople(users).length, 8);
+  const m = mapPeople([
+    P("A@ais.ae", "A"),
+    P("a@ais.ae", "A again"),
+    P("b@other.com", "B"),
+    P("p@ais.ae", undefined, "http://insecure/p.jpg"),
   ]);
   assertEquals(m.map((x) => x.email), ["a@ais.ae", "p@ais.ae"]);
   assertEquals(m[1].photoUrl, null);
   assertEquals(m[1].name, "p@ais.ae");
+});
+
+Deno.test("default placeholder photo gives null", () => {
+  const m = mapPeople([{
+    names: [{ displayName: "Dee" }],
+    emailAddresses: [{ value: "dee@ais.ae", metadata: { primary: true } }],
+    photos: [{ url: "https://lh3.googleusercontent.com/default", default: true }],
+  }]);
+  assertEquals(m[0].photoUrl, null);
+});
+
+Deno.test("primary email chosen over a non-primary first entry", () => {
+  const m = mapPeople([{
+    names: [{ displayName: "Pat" }],
+    emailAddresses: [
+      { value: "alias@ais.ae", metadata: { primary: false } },
+      { value: "pat@ais.ae", metadata: { primary: true } },
+    ],
+  }]);
+  assertEquals(m[0].email, "pat@ais.ae");
 });
 
 Deno.test("query under 2 letters returns [] without calling Google", async () => {
@@ -86,20 +111,25 @@ Deno.test("query under 2 letters returns [] without calling Google", async () =>
 
 Deno.test("query is cleaned: no quotes or operators reach Google", async () => {
   assertEquals(cleanQuery(`da'v" OR email:*`), "da'v OR email");
-  assertEquals(buildDirectoryQuery("dav"), "dav");
-  assertEquals(buildDirectoryQuery("david sm"), "name:'david sm*'");
   const calls: string[] = [];
   await handleDirectorySearch(post({ query: `x" email:*` }), deps("a@ais.ae", [], calls));
   assert(!calls[0].includes('"') && !calls[0].includes(":*"));
 });
 
+Deno.test("multi-word query reaches searchPeople as plain text", async () => {
+  const calls: string[] = [];
+  await handleDirectorySearch(post({ query: "david sm" }), deps("a@ais.ae", [], calls));
+  assertEquals(calls, ["david sm"]);
+  assert(!calls[0].includes("name:"));
+});
+
 Deno.test("Google failure gives 502, not a crash", async () => {
   const d = deps("a@ais.ae");
-  d.listUsers = () => Promise.reject(new Error("boom"));
+  d.searchPeople = () => Promise.reject(new Error("boom"));
   assertEquals((await handleDirectorySearch(post({ query: "dav" }), d)).status, 502);
 });
 
-Deno.test("service-account JWT: RS256, read-only scope, impersonates admin.user", async () => {
+Deno.test("service-account JWT: RS256, directory.readonly scope, impersonates admin.user", async () => {
   const kp = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
@@ -115,8 +145,18 @@ Deno.test("service-account JWT: RS256, read-only scope, impersonates admin.user"
   assertEquals(dec(h), { alg: "RS256", typ: "JWT" });
   const claims = dec(c);
   assertEquals(claims.scope, DIRECTORY_SCOPE);
+  assertEquals(claims.scope, "https://www.googleapis.com/auth/directory.readonly");
   assertEquals(claims.sub, "admin.user@ais.ae");
   assertEquals(claims.exp - claims.iat, 3600);
   const sigBytes = Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
   assert(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", kp.publicKey, sigBytes, new TextEncoder().encode(`${h}.${c}`)));
+});
+
+Deno.test("JSON body null or an array gives 400, not a crash", async () => {
+  for (const b of [null, [1]]) {
+    const calls: string[] = [];
+    const res = await handleDirectorySearch(post(b), deps("a@ais.ae", [], calls));
+    assertEquals(res.status, 400);
+    assertEquals(calls.length, 0);
+  }
 });

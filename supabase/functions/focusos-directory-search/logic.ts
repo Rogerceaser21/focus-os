@@ -1,8 +1,10 @@
 // Pure logic for focusos-directory-search (no network, no esm.sh imports), so the
 // Deno test can import it. index.ts wires the real Supabase auth and Google calls.
+// Uses the Google People API (people:searchDirectoryPeople) with the delegated scope
+// directory.readonly. The Admin SDK scope is NOT delegated to the service account.
 
 export const MAX_RESULTS = 8;
-export const DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly";
+export const DIRECTORY_SCOPE = "https://www.googleapis.com/auth/directory.readonly";
 export const IMPERSONATE = "admin.user@ais.ae";
 
 export interface DirectoryPerson {
@@ -14,8 +16,8 @@ export interface DirectoryPerson {
 export interface Deps {
   // Resolves the caller (approved, signed in) or returns the refusal Response.
   authenticate: (req: Request) => Promise<{ email?: string | null } | Response>;
-  // Calls Google Directory users.list for a cleaned query; returns the raw users array.
-  listUsers: (query: string) => Promise<unknown[]>;
+  // Calls People API searchDirectoryPeople for a cleaned plain-text query; returns the raw people array.
+  searchPeople: (query: string) => Promise<unknown[]>;
   corsHeaders: Record<string, string>;
 }
 
@@ -26,33 +28,29 @@ export const isAisEmail = (email: unknown): email is string =>
 export const isStudentEmail = (email: string): boolean => /^\d+$/.test(email.split("@")[0] ?? "");
 
 // Keep letters (any script), digits, space, dot, @, underscore, hyphen, apostrophe. Drops quotes and
-// Directory query operators so the caller cannot inject query syntax.
+// query operators so the caller cannot inject query syntax. Sent to Google as plain text.
 export function cleanQuery(raw: unknown): string {
   if (typeof raw !== "string") return "";
   return raw.replace(/[^\p{L}\p{N} .@_'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
 }
 
-// One word: plain prefix search over names and email. Several words: name prefix phrase.
-export function buildDirectoryQuery(clean: string): string {
-  if (clean.includes(" ")) return `name:'${clean.replace(/'/g, "")}*'`;
-  return clean;
-}
-
-export function mapUsers(users: unknown[]): DirectoryPerson[] {
+// People API person objects (domain profile source). Email = primary entry, else the first.
+export function mapPeople(people: unknown[]): DirectoryPerson[] {
   const out: DirectoryPerson[] = [];
   const seen = new Set<string>();
-  for (const u of users) {
+  for (const p of people) {
     // deno-lint-ignore no-explicit-any
-    const user = u as any;
-    const email = typeof user?.primaryEmail === "string" ? user.primaryEmail.trim().toLowerCase() : "";
+    const person = p as any;
+    const emails: any[] = Array.isArray(person?.emailAddresses) ? person.emailAddresses : [];
+    const entry = emails.find((e) => e?.metadata?.primary === true) ?? emails[0];
+    const email = typeof entry?.value === "string" ? entry.value.trim().toLowerCase() : "";
     if (!isAisEmail(email) || isStudentEmail(email) || seen.has(email)) continue;
-    if (user.suspended === true || user.archived === true) continue;
     seen.add(email);
-    const name = (typeof user?.name?.fullName === "string" && user.name.fullName.trim()) || email;
-    const photo = typeof user?.thumbnailPhotoUrl === "string" && user.thumbnailPhotoUrl.startsWith("https://")
-      ? user.thumbnailPhotoUrl
-      : null;
-    out.push({ name, email, photoUrl: photo });
+    const displayName = Array.isArray(person?.names) ? person.names[0]?.displayName : undefined;
+    const name = (typeof displayName === "string" && displayName.trim()) || email;
+    const photos: any[] = Array.isArray(person?.photos) ? person.photos : [];
+    const photo = photos.find((ph) => ph?.default !== true && typeof ph?.url === "string" && ph.url.startsWith("https://"));
+    out.push({ name, email, photoUrl: photo ? photo.url : null });
     if (out.length >= MAX_RESULTS) break;
   }
   return out;
@@ -75,12 +73,13 @@ export async function handleDirectorySearch(req: Request, deps: Deps): Promise<R
   } catch {
     return json(400, { error: "Bad JSON" });
   }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return json(400, { error: "Bad JSON" });
   const clean = cleanQuery(body.query);
   if ([...clean].length < 2) return json(200, []);
 
   try {
-    const users = await deps.listUsers(buildDirectoryQuery(clean));
-    return json(200, mapUsers(users));
+    const people = await deps.searchPeople(clean);
+    return json(200, mapPeople(people));
   } catch (e) {
     console.error("directory search failed:", e instanceof Error ? e.message : "unknown");
     return json(502, { error: "Directory unavailable" });

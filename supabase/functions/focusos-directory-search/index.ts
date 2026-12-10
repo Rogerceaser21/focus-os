@@ -1,10 +1,10 @@
 // focusos-directory-search: AIS staff name/email suggestions for the meeting Share box.
 // Caller must be a signed-in, approved Focus OS user whose email ends @ais.ae.
 // Reads the Google Workspace directory with a service account (secret GOOGLE_DIRECTORY_SA_JSON)
-// impersonating admin.user@ais.ae, scope admin.directory.user.readonly only.
+// impersonating admin.user@ais.ae, scope directory.readonly only (People API searchDirectoryPeople).
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { requireApprovedUser } from "../_shared/approval.ts";
-import { handleDirectorySearch, MAX_RESULTS, signServiceAccountJwt } from "./logic.ts";
+import { handleDirectorySearch, signServiceAccountJwt } from "./logic.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -34,26 +34,24 @@ async function accessToken(): Promise<string> {
   return cached.token;
 }
 
-async function listUsers(query: string): Promise<unknown[]> {
+async function searchPeople(query: string): Promise<unknown[]> {
   const token = await accessToken();
-  const url = new URL("https://admin.googleapis.com/admin/directory/v1/users");
-  url.searchParams.set("customer", "my_customer");
-  url.searchParams.set("viewType", "domain_public");
+  const url = new URL("https://people.googleapis.com/v1/people:searchDirectoryPeople");
   url.searchParams.set("query", query);
-  // Ask for a few extra: students and duplicates are filtered out afterwards.
-  url.searchParams.set("maxResults", String(MAX_RESULTS));
-  url.searchParams.set("orderBy", "email");
-  url.searchParams.set("fields", "users(primaryEmail,name/fullName,thumbnailPhotoUrl,suspended)");
+  url.searchParams.set("readMask", "names,emailAddresses,photos");
+  url.searchParams.set("sources", "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE");
+  // Large page: many matches are students (filtered out afterwards), so fetch plenty (API max 500; measured 10 Dec 2026: "ali" = 188 matches, 10 staff, ~300 ms at 200).
+  url.searchParams.set("pageSize", "200");
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`directory list failed: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`people search failed: HTTP ${res.status}`);
   const j = await res.json();
-  return Array.isArray(j.users) ? j.users : [];
+  return Array.isArray(j.people) ? j.people : [];
 }
 
 serve((req) =>
   handleDirectorySearch(req, {
     corsHeaders,
-    listUsers,
+    searchPeople,
     authenticate: async (r) => {
       const gate = await requireApprovedUser(r, corsHeaders);
       if (gate instanceof Response) return gate;
