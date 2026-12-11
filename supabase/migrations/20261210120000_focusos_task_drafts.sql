@@ -6,7 +6,7 @@
 -- it, and /app offers it back as "Unsaved draft (n)".
 --
 -- A SEPARATE table on purpose: no task read in src or the edge functions ever sees a draft.
--- Idempotent: safe to run twice. No CREATE EXTENSION and no GRANT: pg_cron already exists
+-- Idempotent: safe to run twice. No CREATE EXTENSION and no pg_cron grants: pg_cron already exists
 -- (migration 20251212091727) and re-running its set-up failed with 2BP01 on 14 Oct.
 
 CREATE TABLE IF NOT EXISTS public.focusos_task_drafts (
@@ -28,6 +28,12 @@ CREATE INDEX IF NOT EXISTS focusos_task_drafts_user_updated_idx
   ON public.focusos_task_drafts (user_id, updated_at DESC);
 
 ALTER TABLE public.focusos_task_drafts ENABLE ROW LEVEL SECURITY;
+
+-- Table privileges, the same pattern as focusos_google_tokens / focusos_api_tokens /
+-- focusos_account_approvals: signed-in users only (RLS limits them to their own rows), no anon.
+REVOKE ALL ON TABLE public.focusos_task_drafts FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.focusos_task_drafts TO authenticated;
+GRANT ALL ON TABLE public.focusos_task_drafts TO service_role;
 
 -- Own rows only, for every action.
 DROP POLICY IF EXISTS "Users can view their own task drafts" ON public.focusos_task_drafts;
