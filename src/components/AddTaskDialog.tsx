@@ -21,6 +21,10 @@ import { supabase } from '@/integrations/supabase/client';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
 import { setUnsavedAsker } from '@/lib/unsavedGuard';
 import {
+  noteDraft, adoptDraft, closeDraft, markDraftOpen, releaseDraftOpen, markDraftCreating, clearDraftCreating,
+  draftsEnabled, liveDraftFields, isDraftCreating, isDraftClosed, type DraftItem,
+} from '@/lib/taskDrafts';
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -66,6 +70,20 @@ interface AddTaskDialogProps {
   onOpenChange?: (open: boolean) => void;
   showTrigger?: boolean;
   desktopDocked?: boolean;
+  /** The meeting page's Add Task: the draft (and the task) carry this meeting id. */
+  meetingId?: string;
+  /**
+   * Restore an unsaved draft (A2): a new nonce fills the panel with the draft and keeps its id.
+   * Opening with one fills it at once; a panel that already holds text asks "Replace the text in
+   * the panel?" first.
+   */
+  restoreRequest?: { nonce: number; draft: DraftItem } | null;
+  /**
+   * The panel did not take the newest Restore ("Keep my text", or a Create still being retried). It
+   * hands back the Restore it still holds (null for a plain opening), so the parent's request names
+   * what the panel shows and a remount (size change across 768 px) never fills the declined draft.
+   */
+  onRestoreDeclined?: (held: { nonce: number; draft: DraftItem } | null) => void;
 }
 
 export const AddTaskDialog = ({
@@ -77,6 +95,9 @@ export const AddTaskDialog = ({
   onOpenChange,
   showTrigger = true,
   desktopDocked = false,
+  meetingId,
+  restoreRequest,
+  onRestoreDeclined,
 }: AddTaskDialogProps) => {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
@@ -92,6 +113,19 @@ export const AddTaskDialog = ({
   const [viewerOpen, setViewerOpen] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [projectId, setProjectId] = useState<string | undefined>(selectedProjectId || undefined);
+  // A2 drafts. `draftId` is made when the panel opens and is the task's id too (A1 retries with it),
+  // so Restore + Create can never make a second task. All during-render latches are STATE.
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [openSeen, setOpenSeen] = useState(false);
+  const [restoredOpening, setRestoredOpening] = useState(false);
+  const [restoredMeetingId, setRestoredMeetingId] = useState<string | null>(null);
+  // Newest Restore nonce this panel has seen (nonces only grow; an older one is never replayed).
+  const [handledRestore, setHandledRestore] = useState(0);
+  // The Restore this opening shows now (null for a plain opening), and one it declined (to hand back).
+  const [heldRestore, setHeldRestore] = useState<{ nonce: number; draft: DraftItem } | null>(null);
+  const [declined, setDeclined] = useState<{ nonce: number } | null>(null);
+  const [replaceAsk, setReplaceAsk] = useState<{ nonce: number; draft: DraftItem } | null>(null);
+  const [prevSelectedProjectId, setPrevSelectedProjectId] = useState(selectedProjectId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const isMobile = useIsMobile();
@@ -123,7 +157,85 @@ export const AddTaskDialog = ({
 
   // Unconfirmed text: the panel is open and holds something the person typed or added
   // (the auto-filled Today due date does not count), or a save is still pending.
-  const unsaved = open && (pending || title.trim() !== '' || description.trim() !== '' || images.length > 0);
+  const holdsText = title.trim() !== '' || description.trim() !== '' || images.length > 0;
+  const unsaved = open && (pending || holdsText);
+
+  // Every field back to its default (the project is set by the caller). A new opening that is not a
+  // Restore starts from these, so nothing of an earlier opening (a restored draft's priority or
+  // dates included) carries into it; the Today due date is then filled by the effect below.
+  const resetFields = () => {
+    setTitle('');
+    setDescription('');
+    setPriority('medium');
+    setStatus('todo');
+    setStartDate(undefined);
+    setEndDate(undefined);
+    setDueDate(undefined);
+    setImages([]);
+  };
+
+  // A2: fill the panel from a draft and take over its id (the draft row is already on the server;
+  // the parent adopted it into the draft store when Restore was clicked). The fields come from the
+  // store's live entry for that id when there is one: after a remount (a size change across 768 px)
+  // it holds the newest text, and the Restore snapshot is older (skeptic round 3, 10 Dec).
+  const fillFromDraft = (req: { nonce: number; draft: DraftItem }) => {
+    const d = req.draft;
+    const f = liveDraftFields(d.id) ?? d;
+    setTitle(f.title);
+    setDescription(f.description);
+    setPriority((['low', 'medium', 'high', 'urgent'].includes(f.priority ?? '') ? f.priority : 'medium') as TaskPriority);
+    setStatus('todo');
+    setStartDate(f.startDate);
+    setEndDate(f.endDate);
+    setDueDate(f.dueDate);
+    setImages([]);
+    setProjectId(f.projectId && projects.some((p) => p.id === f.projectId) ? f.projectId : undefined);
+    setRestoredMeetingId(f.meetingId);
+    setRestoredOpening(true);
+    setHeldRestore(req);
+    setDraftId(d.id);
+  };
+
+  // Opening and closing, and a Restore that arrives while open: derived during render (state
+  // latches, never refs). Opening makes the panel's id (one per opening) or takes the restored one.
+  if (open && !openSeen) {
+    setOpenSeen(true);
+    const fresh = restoreRequest && restoreRequest.nonce > handledRestore ? restoreRequest : null;
+    if (fresh) setHandledRestore(fresh.nonce);
+    // A remount while the old panel still retries this draft's Create: that panel finishes it; this
+    // one opens as a plain panel (never a second editable copy of a task being saved).
+    // A closed draft (its Create confirmed, or discarded) is never filled again, by any panel.
+    const r = fresh && !isDraftCreating(fresh.draft.id) && !isDraftClosed(fresh.draft.id) ? fresh : null;
+    if (r) {
+      fillFromDraft(r);
+    } else {
+      // Only an opening after a RESTORED one starts from the defaults (so a restored draft's
+      // priority or dates never carry into a new task). Otherwise exactly as before A2: a priority or
+      // date set with no text is still there (6063ab9; ruling 10 Dec). Text is always empty here.
+      if (restoredOpening) resetFields();
+      setDraftId(crypto.randomUUID());
+      setRestoredOpening(false);
+      setRestoredMeetingId(null);
+      setHeldRestore(null);
+      setProjectId(selectedProjectId || undefined);
+    }
+  } else if (!open && openSeen) {
+    setOpenSeen(false);
+    setReplaceAsk(null);
+  } else if (open && restoreRequest && restoreRequest.nonce > handledRestore) {
+    setHandledRestore(restoreRequest.nonce);
+    // A closed draft is never filled again. While a Create is being retried the fields are frozen:
+    // Restore does nothing then.
+    if (isDraftClosed(restoreRequest.draft.id)) { /* used up: nothing to fill */ }
+    else if (pending) setDeclined({ nonce: restoreRequest.nonce });
+    else if (holdsText) setReplaceAsk(restoreRequest);
+    else fillFromDraft(restoreRequest);
+  }
+  if (selectedProjectId !== prevSelectedProjectId) {
+    setPrevSelectedProjectId(selectedProjectId);
+    if (open && !restoredOpening) setProjectId(selectedProjectId || undefined);
+  }
+  const draftMeetingId = meetingId ?? restoredMeetingId ?? null;
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setUserId(data.user?.id ?? null));
@@ -150,18 +262,24 @@ export const AddTaskDialog = ({
   }, [open, isMobile]);
 
   useEffect(() => {
-    if (open && selectedSpecialList === 'today' && !dueDate) {
+    if (open && !restoredOpening && selectedSpecialList === 'today' && !dueDate) {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       setDueDate(today);
     }
-  }, [open, selectedSpecialList, dueDate]);
+  }, [open, restoredOpening, selectedSpecialList, dueDate]);
 
   // Auto-focus the Title field when the dialog/side panel opens.
   useEffect(() => {
     if (!open) return;
     const t = setTimeout(() => {
-      titleInputRef.current?.focus();
+      const el = titleInputRef.current;
+      // Never take the focus from a field the person is already typing in.
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== el && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+      el?.focus();
+      // A restored draft: caret at the end, never the whole title selected (typing would replace it).
+      if (el && el.value) el.setSelectionRange(el.value.length, el.value.length);
     }, 100);
     return () => clearTimeout(t);
   }, [open]);
@@ -211,11 +329,26 @@ export const AddTaskDialog = ({
     return () => document.removeEventListener('paste', handleGlobalPaste);
   }, [open, images, uploadImageFile]);
 
+  // A2: the panel's newest fields go to the draft store (it writes nothing for blank text, and
+  // saves about 1 s after the last change). Probe the drafts table early.
+  useEffect(() => { void draftsEnabled(); }, []);
+  const draftProjectId = projectId || selectedProjectId || null;
   useEffect(() => {
-    if (open) {
-      setProjectId(selectedProjectId || undefined);
-    }
-  }, [open, selectedProjectId]);
+    if (!open || !draftId) return;
+    noteDraft(draftId, { title, description, priority, projectId: draftProjectId, meetingId: draftMeetingId, dueDate, startDate, endDate });
+  }, [open, draftId, title, description, priority, draftProjectId, draftMeetingId, dueDate, startDate, endDate]);
+  // A declined Restore: the parent's request goes back to the one this panel still shows.
+  useEffect(() => {
+    if (declined) onRestoreDeclined?.(heldRestore);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [declined]);
+  // The draft shown here is never offered in the "Unsaved draft" list. Letting go of it (closed,
+  // replaced, or the panel left the screen) sends any waiting text at once.
+  useEffect(() => {
+    if (!open || !draftId) return;
+    markDraftOpen(draftId);
+    return () => releaseDraftOpen(draftId);
+  }, [open, draftId]);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -252,14 +385,7 @@ export const AddTaskDialog = ({
   };
 
   const resetForm = () => {
-    setTitle('');
-    setDescription('');
-    setPriority('medium');
-    setStatus('todo');
-    setStartDate(undefined);
-    setEndDate(undefined);
-    setDueDate(undefined);
-    setImages([]);
+    resetFields();
     setProjectId(selectedProjectId || undefined);
   };
 
@@ -304,6 +430,8 @@ export const AddTaskDialog = ({
         retryIndexRef.current = 0;
         setPhase('idle');
         setFailed(false);
+        // Saved: the draft has done its job (deleted now, and again after an upsert in flight).
+        closeDraft(task.id);
         // A panel that has left the screen must not close whatever Add Task is open now.
         if (mountedRef.current) {
           resetForm();
@@ -365,9 +493,14 @@ export const AddTaskDialog = ({
     }
 
     // One id for this task across every attempt, so a retry after a lost reply can
-    // never create a second row.
+    // never create a second row. It is the id the panel made when it opened (A2: the draft's id),
+    // so a restored draft's Create can never make a second task either.
+    const id = draftId ?? crypto.randomUUID();
+    // While the Create is retried the draft stays as the safety copy, never offered in the list.
+    markDraftCreating(id);
     pendingRef.current = {
-      id: crypto.randomUUID(),
+      id,
+      meetingId: draftMeetingId ?? undefined,
       title,
       description,
       priority,
@@ -395,7 +528,11 @@ export const AddTaskDialog = ({
   };
   const requestClose = () => {
     if (unsaved) askThen(() => {});
-    else setOpen(false);
+    else {
+      // Nothing typed (or typed and emptied): any draft row of this opening goes too.
+      if (draftId) closeDraft(draftId);
+      setOpen(false);
+    }
   };
   const handleOpenChange = (next: boolean) => {
     if (next) setOpen(true);
@@ -406,6 +543,8 @@ export const AddTaskDialog = ({
     afterDiscardRef.current = null;
     setConfirmOpen(false);
     stopPending();
+    // Explicit discard: the draft goes too (deleted now, and again after an upsert in flight).
+    if (draftId) { clearDraftCreating(draftId); closeDraft(draftId); }
     resetForm();
     setOpen(false);
     proceed?.();
@@ -673,6 +812,34 @@ export const AddTaskDialog = ({
     </AlertDialog>
   );
 
+  // "Keep my text" (or Esc): hand back the Restore this panel still shows.
+  const declineReplace = () => {
+    if (replaceAsk) setDeclined({ nonce: replaceAsk.nonce });
+  };
+  // A2: Restore while the panel holds text asks first. Replace keeps the replaced text as a draft
+  // of its own (its id is let go of, which sends any waiting text at once).
+  const replaceQuestion = (
+    <AlertDialog open={!!replaceAsk} onOpenChange={(o) => { if (!o) setReplaceAsk(null); }}>
+      <AlertDialogContent data-testid="add-task-replace-question" onEscapeKeyDown={() => declineReplace()}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Replace the text in the panel?</AlertDialogTitle>
+          <AlertDialogDescription>
+            What is in the panel now stays in your unsaved drafts.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel data-testid="add-task-replace-keep" onClick={() => declineReplace()}>Keep my text</AlertDialogCancel>
+          <AlertDialogAction
+            data-testid="add-task-replace"
+            onClick={() => { const r = replaceAsk; setReplaceAsk(null); if (r && !isDraftClosed(r.draft.id)) fillFromDraft(r); }}
+          >
+            Replace
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+
   const imageViewer = viewerOpen ? (
     <ImageViewer
       images={images.map(getImageDisplayUrl)}
@@ -704,6 +871,7 @@ export const AddTaskDialog = ({
           </TouchDialogContent>
         </TouchDialog>
         {discardQuestion}
+        {replaceQuestion}
         {imageViewer}
       </>
     );
@@ -718,6 +886,7 @@ export const AddTaskDialog = ({
           </SidePanel>
         )}
         {discardQuestion}
+        {replaceQuestion}
         {imageViewer}
       </>
     );

@@ -1494,6 +1494,7 @@ const MeetingDetail = () => {
           desktopDocked
           projects={orderedAllProjects}
           onAddTask={handleAddTask}
+          meetingId={id}
         />
 
         {editingTask && (

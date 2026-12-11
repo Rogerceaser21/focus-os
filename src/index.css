@@ -1363,6 +1363,36 @@ html.shell.liquid-glass .lg-hero-col {
 .liquid-glass .lg-btn:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
 .liquid-glass .lg-btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
 .liquid-glass .lg-btn:disabled:active { transform: none; }
+/* A2 "Unsaved draft (n)" (2026-12-10): the house pill as it is; the Restore / Discard pills in its
+   list are the same pills one step smaller. */
+.liquid-glass .lg-btn.lg-btn-sm { padding: 5px 10px; font-size: 12px; }
+.liquid-glass .lg-drafts-btn { white-space: nowrap; }
+/* Its list (a Popover, so it already wears the house [role='dialog'] sheet material: frost 28px,
+   border, shadow) takes the popover colour at FULL strength. Unlike the one-bar sheets it has no dim
+   behind it and opens straight over task rows, and the 0.92 / 0.97 fill let their text show through
+   between the draft rows wherever the frost is not drawn. Beats `[data-wallpaper='plain'] .bg-popover`. */
+.liquid-glass [role='dialog'].lg-drafts-list.bg-popover { background-color: hsl(var(--popover)); }
+/* The draft pill in the desktop search row folds by the ROW's own width (panel open or closed, any
+   sidebar), one step at a time, so the search keeps at least about 100 px and the row never
+   overflows. Every step applies only while the pill is in the row; with no draft the row is exactly
+   as before. Order: the pill's words (icon + count stay; the full words stay in its accessible name
+   and tooltip), then the words of + Add Task, then the view switch's labels (icons stay, as the
+   narrow column already does), and in a very narrow row the pill itself (back when there is room). */
+.liquid-glass .lg-row1 { container: lgrow / inline-size; }
+@container lgrow (max-width: 869px) {
+  .lg-row1 .lg-drafts-words { display: none; }
+  .lg-row1 .lg-drafts-btn { padding: 8px 9px; gap: 4px; }
+}
+@container lgrow (max-width: 769px) {
+  .lg-row1:has(.lg-drafts-btn) .lg-btn.acc span { display: none; }
+}
+@container lgrow (max-width: 709px) {
+  .lg-row1:has(.lg-drafts-btn) .lg-seg:not(.lg-density) button span { display: none; }
+  .lg-row1:has(.lg-drafts-btn) .lg-seg:not(.lg-density) button { padding: 6px 9px; }
+}
+@container lgrow (max-width: 359px) {
+  .lg-row1 .lg-drafts-btn { display: none; }
+}
 .liquid-glass .lg-iconbtn {
   width: 30px; height: 30px; flex: none; cursor: pointer;
   border-radius: 999px; border: 1px solid var(--gbrd);
@@ -2124,6 +2154,9 @@ html.shell.liquid-glass [data-side-panel].lg-add-panel { bottom: calc(var(--shel
      width (container query), so every control stays inside the column. */
   .liquid-glass .lg-maincol.lg-pane-wide { container: lgcol / inline-size; }
   @container lgcol (max-width: 640px) {
+    /* A2: with "Unsaved draft (n)" in the row and the panel open, the density switch folds first
+       (it already folds at 470 px), so the search keeps room. Closed panel: unchanged. */
+    .lg-row1:has(.lg-drafts-btn) .lg-density { display: none; }
     .lg-row1 .lg-seg:not(.lg-density) button span { display: none; }
     .lg-row1 .lg-seg button { padding: 6px 9px; }
     .lg-row1 { padding: 8px 8px; gap: 6px; }

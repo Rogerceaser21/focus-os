@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import Fuse from 'fuse.js';
@@ -88,6 +88,8 @@ import { buildSenderSharedMaps, type RawSharedItemRow } from '@/lib/sharedItems'
 import { MAX_TASK_IMAGES, imageFileFromClipboard, toastTaskImageCap, toastTaskImagePaneOpen, toastTaskImageUploaded, uploadTaskImageWithToast } from '@/lib/taskImageAttach';
 import { deleteTaskImage } from '@/lib/taskImageStorage';
 import { onTaskTextSaved } from '@/lib/taskTextAutosave';
+import { adoptDraft, isDraftClosed, subscribeDraftList, type DraftItem } from '@/lib/taskDrafts';
+import { UnsavedDraftsButton } from '@/components/UnsavedDraftsButton';
 import { TaskListSkeleton, AppBootSkeleton, LoadErrorPanel } from '@/components/AppSkeletons';
 
 // Special-list identity (icon + label + colour + whether Share applies). ONE
@@ -328,6 +330,8 @@ const Index = () => {
   const [changesNeededDialogOpen, setChangesNeededDialogOpen] = useState(false);
   const [changesNeededLoading, setChangesNeededLoading] = useState(false);
   const [addTaskDialogOpen, setAddTaskDialogOpen] = useState(false);
+  // A2: Restore from the "Unsaved draft (n)" list fills the Add Task panel with that draft.
+  const [draftRestore, setDraftRestore] = useState<{ nonce: number; draft: DraftItem } | null>(null);
 
   // ---- Mobile one-bar (<lg) chrome. TRIGGER state only: which sheet is open and
   // whether the bar has swapped into search mode. viewMode / globalCardView /
@@ -1753,8 +1757,38 @@ https://www.skyscanner.com`,
       handleStartTaskTour();
     } else {
       setAddTaskDialogOpen(open);
+      if (!open) setDraftRestore(null);
     }
   };
+  const handleRestoreDraft = (d: DraftItem) => {
+    // The server already holds these fields under this id: the store starts from them, so
+    // restoring writes nothing until the text changes.
+    adoptDraft(d.id, {
+      title: d.title,
+      description: d.description,
+      priority: ['low', 'medium', 'high', 'urgent'].includes(d.priority ?? '') ? d.priority! : 'medium',
+      projectId: d.projectId && projects.some((p) => p.id === d.projectId) ? d.projectId : (selectedProjectId ?? null),
+      meetingId: d.meetingId,
+      dueDate: d.dueDate,
+      startDate: d.startDate,
+      endDate: d.endDate,
+    });
+    setDraftRestore({ nonce: Date.now(), draft: d });
+    handleAddTaskDialogOpen(true);
+  };
+  // A Restore request is used up once its draft is CLOSED (Create confirmed or discarded) or its id
+  // is already a task, whichever panel or background retry finished it. The panel that ran the Create
+  // may have left the screen (a size change across 768 px), so it cannot clear the request itself; a
+  // remounted panel would then see the request as new and fill the saved draft again (skeptic round
+  // 4, 11 Dec). Derived during render: the store's closed set is read as external state.
+  const restoreClosed = useSyncExternalStore(
+    subscribeDraftList,
+    () => !!draftRestore && isDraftClosed(draftRestore.draft.id),
+    () => false,
+  );
+  const restoreUsed = !!draftRestore && (restoreClosed || allTasks.some((t) => t.id === draftRestore.draft.id));
+  if (restoreUsed) setDraftRestore(null);
+  const liveDraftRestore = restoreUsed ? null : draftRestore;
 
   // Auth-expiry shape a failed insert can come back as: an HTTP 401 on the response,
   // PostgREST's own JWT-expired code, or any error whose message names the JWT.
@@ -1787,6 +1821,8 @@ https://www.skyscanner.com`,
       id: newTask.id,
       user_id: user.id,
       project_id: newTask.projectId || null,
+      // A2: a restored draft from the meeting page's Add Task keeps its meeting.
+      ...(newTask.meetingId ? { meeting_id: newTask.meetingId } : {}),
       title: newTask.title,
       description: newTask.description,
       priority: newTask.priority,
@@ -3272,6 +3308,7 @@ https://www.skyscanner.com`,
                 </button>
               </div>
             )}
+            <UnsavedDraftsButton variant="row" projects={orderedProjects} onRestore={handleRestoreDraft} />
             <button
               type="button"
               aria-label="Add task"
@@ -3420,6 +3457,9 @@ https://www.skyscanner.com`,
               </>
             )}
           </div>
+          {/* A2: "Unsaved draft (n)" under the one-bar, right-aligned under + Add (the bar has no room
+              for it beside the title). Renders nothing, not even its line, when there is no draft. */}
+          <UnsavedDraftsButton variant="onebar" projects={orderedProjects} onRestore={handleRestoreDraft} />
 
           {/* Context sheet — view, density and every action the desktop banner
               offers for the current context. Plain open-on-tap Radix Sheet: NOT
@@ -3942,6 +3982,8 @@ https://www.skyscanner.com`,
                 <AddTaskDialog
                   open={addTaskDialogOpen}
                   onOpenChange={handleAddTaskDialogOpen}
+                  restoreRequest={liveDraftRestore}
+                  onRestoreDeclined={setDraftRestore}
                   onAddTask={handleAddTask}
                   selectedProjectId={selectedProjectId}
                   selectedSpecialList={selectedSpecialList}
@@ -4004,6 +4046,8 @@ https://www.skyscanner.com`,
         <AddTaskDialog
           open={addTaskDialogOpen}
           onOpenChange={handleAddTaskDialogOpen}
+          restoreRequest={liveDraftRestore}
+          onRestoreDeclined={setDraftRestore}
           onAddTask={handleAddTask}
           selectedProjectId={selectedProjectId}
           selectedSpecialList={selectedSpecialList}

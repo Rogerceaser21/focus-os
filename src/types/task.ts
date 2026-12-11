@@ -26,6 +26,8 @@ export interface Task {
   sharedWithName?: string;
   sharedRecipients?: Array<{ email: string; name: string; status: string; sharedItemId?: string }>;
   googleCalendarEventId?: string;
+  /** Only on a task being created from Add Task (A2): the meeting it belongs to, if any. */
+  meetingId?: string;
 }
 
 export interface Project {
