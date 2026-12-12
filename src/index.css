@@ -84,6 +84,7 @@ All colors MUST be HSL.
     --dur-reveal-out: 280ms;
     --dur-drawer-in: 380ms;    /* projects drawer — value-identical to shipped */
     --dur-drawer-out: 260ms;
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1); /* projects drawer curve: same value as --ease-sheet, tunable on its own via ?tweaks */
     --dur-hero: 480ms;         /* signature edit-sheet rise — locked */
     --dur-complete: 1000ms;    /* task completion ritual, matches unmount timers */
   }
@@ -824,12 +825,12 @@ All colors MUST be HSL.
 }
 .liquid-glass .lg-side[data-state='open'] {
   transform: translateX(0);
-  transition: transform var(--dur-drawer-in) var(--ease-sheet) !important;
+  transition: transform var(--dur-drawer-in) var(--ease-drawer) !important;
 }
 .liquid-glass .lg-side[data-state='closed'] {
   /* -100% - 60px clears the 14px margin + border glow/shadow spill */
   transform: translateX(calc(-100% - 60px));
-  transition: transform var(--dur-drawer-out) var(--ease-sheet) !important;
+  transition: transform var(--dur-drawer-out) var(--ease-drawer) !important;
   pointer-events: none;
 }
 /* The transparent overlay also stays mounted; keep it inert while closed.
