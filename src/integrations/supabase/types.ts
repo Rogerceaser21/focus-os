@@ -1165,6 +1165,7 @@ export type Database = {
           gemini_transcribe_started_at: string | null
           google_calendar_event_id: string | null
           id: string
+          notes: string | null
           participants: Json | null
           processing_error: string | null
           processing_status: string
@@ -1189,6 +1190,7 @@ export type Database = {
           gemini_transcribe_started_at?: string | null
           google_calendar_event_id?: string | null
           id?: string
+          notes?: string | null
           participants?: Json | null
           processing_error?: string | null
           processing_status?: string
@@ -1212,6 +1214,7 @@ export type Database = {
           gemini_transcribe_started_at?: string | null
           google_calendar_event_id?: string | null
           id?: string
+          notes?: string | null
           participants?: Json | null
           processing_error?: string | null
           processing_status?: string

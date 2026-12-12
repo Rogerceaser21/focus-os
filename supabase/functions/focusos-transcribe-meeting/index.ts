@@ -17,6 +17,7 @@ import {
   uploadToGeminiFileAPI,
   waitForGeminiFileActive,
 } from "../_shared/gemini.ts";
+import { fetchMeetingNotes } from "../_shared/meetingNotes.ts";
 import {
   buildSegmentPrompt,
   chunkObjectName,
@@ -835,11 +836,15 @@ serve(async (req) => {
         "application/json"
       );
 
+      // The user's own notes (meeting notes, 2026-12-12): own best-effort read, so a
+      // notes column that is not live yet never fails the finalize.
+      const notes = await fetchMeetingNotes(supabase, meetingId);
       const summary = await generateSummary(
         GEMINI_API_KEY,
         transcript,
         "concise",
-        meeting.duration_seconds || 0
+        meeting.duration_seconds || 0,
+        notes
       );
 
       // Drop the per-segment texts once the transcript is durable in GCS:

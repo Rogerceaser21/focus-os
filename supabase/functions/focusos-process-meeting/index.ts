@@ -6,6 +6,7 @@ import {
   type ServiceAccount,
 } from "../_shared/gcs.ts";
 import { generateSummary } from "../_shared/gemini.ts";
+import { fetchMeetingNotes, insertMeetingRow } from "../_shared/meetingNotes.ts";
 import { requireApprovedUser } from "../_shared/approval.ts";
 
 const corsHeaders = {
@@ -59,7 +60,8 @@ async function handleResummarize(
   if (!transcriptText) throw new Error("No transcript available to re-summarize");
 
   console.log(`Re-summarizing meeting ${meetingId} at detail level: ${detailLevel}`);
-  const summary = await generateSummary(GEMINI_API_KEY, transcriptText, detailLevel, durationSeconds);
+  const notes = await fetchMeetingNotes(supabase, meetingId);
+  const summary = await generateSummary(GEMINI_API_KEY, transcriptText, detailLevel, durationSeconds, notes);
 
   const { error: updateError } = await supabase
       .from("focusos_meetings")
@@ -98,6 +100,7 @@ serve(async (req) => {
     // Parse request
     const body = await req.json();
     const { audioBase64, mimeType, projectId, title, durationSeconds, participants, resummarize, meetingId, detailLevel, transcript: providedTranscript, sessionId } = body;
+    const notes: string = typeof body.notes === "string" ? body.notes : "";
 
     // ─── Re-summarize flow ───
     if (resummarize && meetingId) {
@@ -213,9 +216,7 @@ serve(async (req) => {
 
       // Create the meeting record immediately with processing_status = 'transcribing'
       const meetingTitle = title || `Meeting ${new Date().toLocaleDateString()}`;
-      const { data: meeting, error: dbError } = await supabase
-        .from("focusos_meetings")
-        .insert({
+      const { data: meeting, error: dbError } = await insertMeetingRow(supabase, {
           user_id: user.id,
           project_id: projectId || null,
           title: meetingTitle,
@@ -228,9 +229,7 @@ serve(async (req) => {
           processing_status: "transcribing",
           gemini_file_uri: null,
           transcript_segments: null,
-        })
-        .select()
-        .single();
+        }, notes);
 
       if (dbError) throw new Error(`Failed to save meeting: ${dbError.message}`);
       console.log("Meeting created with processing_status=transcribing:", meeting.id);
@@ -337,14 +336,12 @@ Format the output as a clean transcript with speaker labels and timestamps where
     );
 
     console.log("Step 5: Generating structured summary...");
-    const summary = await generateSummary(GEMINI_API_KEY, transcript, "concise", durationSeconds || 0);
+    const summary = await generateSummary(GEMINI_API_KEY, transcript, "concise", durationSeconds || 0, notes);
     console.log("Summary generated");
 
     console.log("Step 6: Saving meeting to database...");
 
-    const { data: meeting, error: dbError } = await supabase
-      .from("focusos_meetings")
-      .insert({
+    const { data: meeting, error: dbError } = await insertMeetingRow(supabase, {
         user_id: user.id,
         project_id: projectId || null,
         title: title || `Meeting ${new Date().toLocaleDateString()}`,
@@ -355,9 +352,7 @@ Format the output as a clean transcript with speaker labels and timestamps where
         recording_gcs_path: audioGcsPath,
         transcript_gcs_path: transcriptGcsPath,
         processing_status: "done",
-      })
-      .select()
-      .single();
+      }, notes);
 
     if (dbError) {
       console.error("DB error:", dbError);
