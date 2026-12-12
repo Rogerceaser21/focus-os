@@ -33,6 +33,7 @@ import {
   X,
   
   FolderPlus,
+  NotebookPen,
 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -62,6 +63,7 @@ import { GoogleCalendarButton } from '@/components/GoogleCalendarButton';
 import { EditTaskDialog } from '@/components/EditTaskDialog';
 import { AddTaskDialog } from '@/components/AddTaskDialog';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { resolveMeetingNotes, saveMeetingNotes } from '@/lib/meetingNotes';
 import { MeetingsTour } from '@/components/MeetingsTour';
 import { DEMO_MEETING_ID, DEMO_MEETING, DEMO_TRANSCRIPT } from '@/lib/demoMeeting';
 
@@ -81,6 +83,8 @@ interface Meeting {
   created_at: string;
   transcript_gcs_path: string | null;
   recording_gcs_path: string | null;
+  /** The user's own notes (column may not be live yet: then undefined). */
+  notes?: string | null;
 }
 
 interface Project {
@@ -126,6 +130,14 @@ const MeetingDetail = () => {
   };
 
   const [meeting, setMeeting] = useState<Meeting | null>(null);
+  // "Your notes" (meeting notes, 2026-12-12): the row's notes, or this browser's
+  // copy while the column is not live. Edited in place, autosaved.
+  const [notesText, setNotesText] = useState('');
+  const [notesEditing, setNotesEditing] = useState(false);
+  const [notesStatus, setNotesStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const notesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notesPending = useRef<string | null>(null);
+  const notesFocused = useRef(false);
   const [project, setProject] = useState<Project | null>(null);
   const [allProjects, setAllProjects] = useState<TaskProject[]>([]);
   // The drawer's own order (pinned first in pin order, then each sibling
@@ -319,6 +331,8 @@ const MeetingDetail = () => {
       participants: Array.isArray((data as any).participants) ? (data as any).participants : [],
     };
     setMeeting(meetingData);
+    // Never re-seed over text the user is typing or that is still being saved.
+    if (notesPending.current === null && !notesFocused.current) setNotesText(resolveMeetingNotes(data));
 
     if (data.project_id) {
       const { data: proj } = await (supabase as any)
@@ -332,6 +346,25 @@ const MeetingDetail = () => {
     await fetchSavedTasks();
     setLoading(false);
   };
+
+  const flushNotes = async () => {
+    if (notesTimer.current) clearTimeout(notesTimer.current);
+    notesTimer.current = null;
+    const v = notesPending.current;
+    notesPending.current = null;
+    if (v === null || !id) return;
+    await saveMeetingNotes(id, v);
+    if (notesPending.current === null) setNotesStatus('saved');
+  };
+  const onNotesChange = (v: string) => {
+    setNotesText(v);
+    setNotesStatus('saving');
+    notesPending.current = v;
+    if (notesTimer.current) clearTimeout(notesTimer.current);
+    notesTimer.current = setTimeout(() => { void flushNotes(); }, 700);
+  };
+  useEffect(() => () => { void flushNotes(); }, // eslint-disable-line react-hooks/exhaustive-deps
+  []);
 
   const fetchSavedTasks = async () => {
     if (!user || !id) return;
@@ -1042,6 +1075,34 @@ const MeetingDetail = () => {
 
           {/* Meeting Overview Tab */}
           <TabsContent value="overview" className="space-y-4 mt-4">
+            {/* Your notes: typed while recording (pill pencil) or here. Hidden when
+                empty; stays mounted while it is being edited, even when emptied. */}
+            {(notesText.trim() !== '' || notesEditing) && !isDemo && (
+              <Card data-testid="meeting-your-notes">
+                <CardContent className="p-5">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-2">
+                      <NotebookPen className="h-4 w-4" />
+                      Your notes
+                    </h2>
+                    <span className="text-xs text-muted-foreground" role="status" data-testid="meeting-your-notes-status">
+                      {notesStatus === 'saving' ? 'Saving...' : notesStatus === 'saved' ? 'Saved' : ''}
+                    </span>
+                  </div>
+                  <Textarea
+                    aria-label="Your notes"
+                    data-testid="meeting-your-notes-text"
+                    value={notesText}
+                    onChange={(e) => onNotesChange(e.target.value)}
+                    onFocus={() => { notesFocused.current = true; setNotesEditing(true); }}
+                    onBlur={() => { notesFocused.current = false; setNotesEditing(false); void flushNotes(); }}
+                    rows={Math.min(12, Math.max(3, notesText.split('\n').length + 1))}
+                    className="text-sm leading-relaxed resize-y bg-transparent"
+                  />
+                </CardContent>
+              </Card>
+            )}
+
             {/* Save / Cancel controls (only shown when editing) */}
             {editingSummary && (
               <div className="flex justify-end gap-2">

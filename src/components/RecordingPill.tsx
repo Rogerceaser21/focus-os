@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Mic, Pause, Play, Square } from 'lucide-react';
+import { Mic, Pause, Pencil, Play, Square } from 'lucide-react';
+import { MeetingNotesSheet } from '@/components/MeetingNotesSheet';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -58,12 +59,24 @@ const RecordingPill: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: ['focusos-meetings'] });
   }, [snap.savedSeq, queryClient]);
 
+  // Name + notes sheet (meeting notes, 2026-12-12). Mounted beside the pill so it
+  // can play its out keyframe after the pill itself goes away.
+  const [notesOpen, setNotesOpen] = useState(false);
+
   const live = snap.phase === 'recording' || snap.phase === 'paused';
   const saving = !live && (snap.phase === 'saving' || snap.saveJobs > 0);
+  const onMeetingsPage = location.pathname === '/meetings';
+  // The sheet cannot show (on /meetings, session over, signed out): drop the flag
+  // during render, so it never reopens by itself later.
+  const sheetCanShow = !!user && !onMeetingsPage && !!snap.sessionId && (live || snap.phase === 'saving');
+  if (notesOpen && !sheetCanShow) setNotesOpen(false);
+  const sheet = user ? (
+    <MeetingNotesSheet open={notesOpen && !onMeetingsPage} onOpenChange={setNotesOpen} />
+  ) : null;
   // Only for a signed-in user (the pill is mounted outside the auth gates).
   if (!user) return null;
-  if (!live && !saving) return null;
-  if (location.pathname === '/meetings') return null;
+  if (!live && !saving) return sheet;
+  if (onMeetingsPage) return sheet;
   const left = snap.savePending === 1 ? '1 piece left' : `${snap.savePending} pieces left`;
   const savingLabel = snap.saveWaiting
     ? snap.saveWaitReason === 'signin'
@@ -74,6 +87,7 @@ const RecordingPill: React.FC = () => {
   const paused = snap.phase === 'paused';
 
   return (
+    <>
     <div
       role="status"
       aria-live="off"
@@ -127,27 +141,41 @@ const RecordingPill: React.FC = () => {
       </button>
       {live && (
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* 32 px visual, 44 px tap target (the ::before grows the hit area). */}
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Name and notes"
+            data-testid="recording-pill-notes"
+            className="relative h-8 w-8 p-0 shrink-0 before:absolute before:-inset-1.5 before:content-['']"
+            onClick={() => setNotesOpen(true)}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
           {paused ? (
             <Button
               variant="outline"
               size="sm"
               data-testid="recording-pill-resume"
-              className="h-8 px-2.5 gap-1.5 border-amber-500/50 text-amber-500 hover:bg-amber-500/10"
+              aria-label="Resume"
+              className="h-8 w-8 p-0 sm:w-auto sm:px-2.5 gap-1.5 border-amber-500/50 text-amber-500 hover:bg-amber-500/10"
               onClick={resumeMeetingRecording}
             >
               <Play className="h-3.5 w-3.5" />
-              Resume
+              {/* Phones: icon only, so the pencil fits without cutting "Recording" short. */}
+              <span className="hidden sm:inline">Resume</span>
             </Button>
           ) : (
             <Button
               variant="outline"
               size="sm"
               data-testid="recording-pill-pause"
-              className="h-8 px-2.5 gap-1.5"
+              aria-label="Pause"
+              className="h-8 w-8 p-0 sm:w-auto sm:px-2.5 gap-1.5"
               onClick={pauseMeetingRecording}
             >
               <Pause className="h-3.5 w-3.5" />
-              Pause
+              <span className="hidden sm:inline">Pause</span>
             </Button>
           )}
           <Button
@@ -163,6 +191,8 @@ const RecordingPill: React.FC = () => {
         </div>
       )}
     </div>
+    {sheet}
+    </>
   );
 };
 

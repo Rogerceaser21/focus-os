@@ -34,6 +34,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { saveMeetingNotes, linkTasksToMeeting } from '@/lib/meetingNotes';
 import { isCapturing as brainDumpCapturing } from '@/lib/brainDumpAudio';
 import { SHELL_REC } from '@/lib/shell';
 import { putChunk, deleteChunk, getSessionChunks, listChunkSessionIds, deleteSessionChunks, deleteStaleChunks } from '@/lib/meetingChunkStore';
@@ -47,6 +48,8 @@ export interface StartOptions {
   title: string;
   projectId?: string | null;
   participants?: MeetingParticipant[];
+  /** Notes typed before Start (the Meetings card). */
+  notes?: string;
 }
 
 export type RecorderPhase = 'idle' | 'recording' | 'paused' | 'saving';
@@ -110,6 +113,10 @@ export interface PersistedRecording {
   lastChunkAt?: number;
   /** The server closed this session; its unsent chunks are kept but no longer retried. */
   closed?: boolean;
+  /** The user's own notes typed while recording (meeting notes, 2026-12-12). */
+  notes?: string;
+  /** Ids of tasks added through + Add Task while this session recorded; linked to the meeting once its row exists. */
+  taskIds?: string[];
 }
 
 /** Test hook only: window.__meetingRecorderTuning = { flushMs, backoffMs }. */
@@ -208,6 +215,10 @@ interface Job {
   nativeWaitReason?: 'network' | 'signin' | null;
   /** Native recorder: process-meeting already started for this job. */
   finalizing?: boolean;
+  /** The user's own notes (meeting notes, 2026-12-12). */
+  notes?: string;
+  /** Tasks added while recording, linked to the meeting row once it exists. */
+  taskIds?: string[];
 }
 
 interface Active {
@@ -608,11 +619,17 @@ function jobsForSession(sessionId: string): Job[] {
 }
 
 /** Title and participants of a live or saving session, or null when it is gone. */
-export function getSessionDetails(sessionId: string): { title: string; participants: MeetingParticipant[] } | null {
+export function getSessionDetails(
+  sessionId: string,
+): { title: string; participants: MeetingParticipant[]; notes: string } | null {
   const job = jobsForSession(sessionId)[0];
   if (!job) return null;
   const live = snapshot.sessionId === sessionId && (snapshot.phase === 'recording' || snapshot.phase === 'paused');
-  return { title: live ? snapshot.title : job.title, participants: job.participants.map((p) => ({ ...p })) };
+  return {
+    title: live ? snapshot.title : job.title,
+    participants: job.participants.map((p) => ({ ...p })),
+    notes: job.notes ?? readPersistedRecording(sessionId)?.notes ?? '',
+  };
 }
 
 /**
@@ -624,7 +641,7 @@ export function getSessionDetails(sessionId: string): { title: string; participa
  */
 export function updateDetails(
   sessionId: string,
-  patch: { title?: string; participants?: MeetingParticipant[] },
+  patch: { title?: string; participants?: MeetingParticipant[]; notes?: string },
 ): boolean {
   const targets = jobsForSession(sessionId);
   if (targets.length === 0) return false;
@@ -633,16 +650,65 @@ export function updateDetails(
     if (j.finalizing) continue;
     if (patch.title !== undefined) j.title = patch.title;
     if (participants) j.participants = participants;
+    if (patch.notes !== undefined) j.notes = patch.notes;
   }
   writePersisted({
     sessionId,
     ...(patch.title !== undefined ? { title: patch.title } : {}),
     ...(participants ? { participants } : {}),
+    ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
   });
   const snapPatch: Partial<RecorderSnapshot> = { detailsSeq: snapshot.detailsSeq + 1 };
   if (patch.title !== undefined && snapshot.sessionId === sessionId) snapPatch.title = patch.title;
   setSnapshot(snapPatch);
   return true;
+}
+
+/* ─── notes + tasks added while recording (2026-12-12) ── */
+
+/** Sessions whose meeting row now exists (this page life): late task inserts link at once. */
+const meetingIdBySession = new Map<string, string>();
+
+/** The session that is recording or paused right now, or null. */
+export function getLiveSessionId(): string | null {
+  return (snapshot.phase === 'recording' || snapshot.phase === 'paused') && snapshot.sessionId
+    ? snapshot.sessionId
+    : null;
+}
+
+/**
+ * A task was created through + Add Task while `sessionId` recorded. If the meeting
+ * row already exists the task is linked now; otherwise its id is remembered in the
+ * session (and its localStorage mirror) and linked right after the row is created.
+ */
+export function linkTaskToRecording(taskId: string, sessionId: string | null = getLiveSessionId()): boolean {
+  if (!taskId || !sessionId) return false;
+  const meetingId = meetingIdBySession.get(sessionId);
+  if (meetingId) {
+    void linkTasksToMeeting(meetingId, [taskId]);
+    return true;
+  }
+  for (const j of jobsForSession(sessionId)) {
+    j.taskIds = [...new Set([...(j.taskIds ?? []), taskId])];
+  }
+  const meta = readPersistedRecording(sessionId);
+  if (meta) writePersisted({ sessionId, taskIds: [...new Set([...(meta.taskIds ?? []), taskId])] });
+  return true;
+}
+
+/**
+ * The meeting row for `sessionId` exists now (process-meeting answered): write the
+ * notes and link the remembered tasks. Never throws, never blocks the save.
+ * Exported for the recovery path on the Meetings page.
+ */
+export function onMeetingRowCreated(
+  sessionId: string,
+  meetingId: string,
+  extras: { notes?: string; taskIds?: string[] },
+) {
+  meetingIdBySession.set(sessionId, meetingId);
+  if (extras.notes && extras.notes.trim()) void saveMeetingNotes(meetingId, extras.notes);
+  if (extras.taskIds && extras.taskIds.length) void linkTasksToMeeting(meetingId, extras.taskIds);
 }
 
 /* ─── lifecycle ───────────────────────────────────────── */
@@ -691,6 +757,8 @@ export async function start(opts: StartOptions): Promise<boolean> {
       projectId: opts.projectId ?? null,
       participants: (opts.participants ?? []).filter((p) => p.name.trim()),
       title: opts.title,
+      notes: opts.notes ?? '',
+      taskIds: [],
       queue: [],
       nextAssign: 0,
       drainPromise: null,
@@ -722,6 +790,7 @@ export async function start(opts: StartOptions): Promise<boolean> {
       startedAt,
       title: opts.title,
       pausedMs: 0,
+      ...(opts.notes ? { notes: opts.notes } : {}),
     });
     void acquireWakeLock();
 
@@ -882,10 +951,19 @@ async function finalizeSave(job: Job, durationSeconds: number) {
           `Meeting ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`,
         durationSeconds,
         participants: job.participants,
+        // The deployed function ignores it; a later one may use it. The row write below is the authority.
+        ...(job.notes?.trim() ? { notes: job.notes } : {}),
       },
     });
     if (error) throw error;
 
+    if (data?.id) {
+      const meta = readPersistedRecording(job.sessionId);
+      onMeetingRowCreated(job.sessionId, data.id, {
+        notes: job.notes ?? meta?.notes ?? '',
+        taskIds: [...new Set([...(job.taskIds ?? []), ...(meta?.taskIds ?? [])])],
+      });
+    }
     clearPersistedRecording(job.sessionId);
     const status: string | null = data?.processing_status ?? null;
     leaveSaving(job, {
@@ -974,6 +1052,8 @@ async function resumeScan(userId: string): Promise<void> {
       projectId: meta.projectId ?? null,
       participants: meta.participants ?? [],
       title: meta.title || '',
+      notes: meta.notes ?? '',
+      taskIds: meta.taskIds ?? [],
       queue: stored.map((c) => ({
         index: c.chunkIndex,
         blob: new Blob([c.data], { type: c.mime || meta.mimeType || 'audio/webm' }),
@@ -1138,6 +1218,8 @@ function nativeJobFromRecord(sessionId: string, title?: string): Job {
     projectId: meta?.projectId ?? null,
     participants: meta?.participants ?? [],
     title: meta?.title || title || '',
+    notes: meta?.notes ?? '',
+    taskIds: meta?.taskIds ?? [],
     queue: [],
     nextAssign: 0,
     drainPromise: null,
@@ -1209,6 +1291,8 @@ function startNative(opts: StartOptions): Promise<boolean> {
         projectId: opts.projectId ?? null,
         participants: (opts.participants ?? []).filter((p) => p.name.trim()),
         title: opts.title,
+        notes: opts.notes ?? '',
+        taskIds: [],
         queue: [],
         nextAssign: 0,
         drainPromise: null,
@@ -1227,6 +1311,7 @@ function startNative(opts: StartOptions): Promise<boolean> {
         startedAt,
         title: opts.title,
         pausedMs: 0,
+        ...(opts.notes ? { notes: opts.notes } : {}),
       });
       setSnapshot({
         phase: 'recording',

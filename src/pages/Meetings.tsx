@@ -47,6 +47,7 @@ import {
   getSnapshot as getRecorderSnapshot,
   getSessionDetails,
   updateDetails as updateRecordingDetails,
+  onMeetingRowCreated,
 } from '@/lib/meetingRecorder';
 import { markDetailsEdited } from '@/lib/quickRecord';
 
@@ -206,6 +207,11 @@ const Meetings = () => {
   ]);
   const [showParticipants, setShowParticipants] = useState(shouldOpenNew);
   const [meetingName, setMeetingName] = useState('');
+  // The user's own notes (meeting notes, 2026-12-12): typed before Start they ride the
+  // start options; while recording they write straight to the recorder session.
+  const [meetingNotes, setMeetingNotes] = useState('');
+  const meetingNotesRef = useRef('');
+  meetingNotesRef.current = meetingNotes;
 
   // Quick record (task c905d632): recording starts with one tap elsewhere, and the
   // name / people form opens HERE while the session records (and while it saves),
@@ -224,6 +230,7 @@ const Meetings = () => {
   if (liveSeedKey && liveDetails && liveSeedKey !== seededLiveKey) {
     setSeededLiveKey(liveSeedKey);
     setMeetingName(liveDetails.title);
+    setMeetingNotes(liveDetails.notes);
     const rows = liveDetails.participants.map((p) => ({ name: p.name, email: p.email }));
     while (rows.length < 2) rows.push({ name: '', email: '' });
     setParticipants(rows);
@@ -231,9 +238,10 @@ const Meetings = () => {
     // The live session is gone (saved): clear its values so New Meeting starts blank.
     setSeededLiveKey(null);
     setMeetingName('');
+    setMeetingNotes('');
     setParticipants([{ name: '', email: '' }, { name: '', email: '' }]);
   }
-  const pushLiveDetails = (patch: { title?: string; participants?: Participant[] }) => {
+  const pushLiveDetails = (patch: { title?: string; participants?: Participant[]; notes?: string }) => {
     if (!liveDetailsSessionId) return;
     if (patch.title !== undefined) markDetailsEdited(liveDetailsSessionId, 'title');
     if (patch.participants) markDetailsEdited(liveDetailsSessionId, 'participants');
@@ -246,6 +254,10 @@ const Meetings = () => {
   const setNameEdited = (v: string) => {
     setMeetingName(v);
     if (editingLive) pushLiveDetails({ title: v });
+  };
+  const setNotesEdited = (v: string) => {
+    setMeetingNotes(v);
+    if (editingLive) pushLiveDetails({ notes: v });
   };
   const setParticipantsEdited = (v: Participant[]) => {
     setParticipants(v);
@@ -661,6 +673,7 @@ const Meetings = () => {
 
       if (error) throw error;
 
+      if (data?.id) onMeetingRowCreated(orphanedSession.id, data.id, { notes: mine?.notes, taskIds: mine?.taskIds });
       if (mine) clearPersistedRecording(orphanedSession.id);
       setOrphanedSession(null);
 
@@ -841,6 +854,7 @@ const Meetings = () => {
       title: meetingNameRef.current.trim(),
       projectId: projectId || null,
       participants: participantsRef.current,
+      notes: meetingNotesRef.current,
     });
   }, [projectId]);
 
@@ -1109,6 +1123,18 @@ const Meetings = () => {
                 )}
               </div>
             ))}
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Notes</h3>
+              <textarea
+                aria-label="Meeting notes"
+                data-testid="meeting-details-notes"
+                placeholder="Your own notes (optional). The summary will use them."
+                value={meetingNotes}
+                onChange={(e) => setNotesEdited(e.target.value)}
+                rows={4}
+                className="flex w-full max-w-md min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-y"
+              />
+            </div>
             <div className="flex items-center gap-2">
               <Button
                 variant="ghost"

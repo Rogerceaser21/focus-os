@@ -18,6 +18,7 @@ import { useSidebar } from '@/components/ui/sidebar';
 import { SidePanel } from '@/components/SidePanel';
 import { uploadTaskImage, getImageDisplayUrl } from '@/lib/taskImageStorage';
 import { supabase } from '@/integrations/supabase/client';
+import { useMeetingRecordingActive } from '@/lib/meetingRecorder';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
 import { setUnsavedAsker } from '@/lib/unsavedGuard';
 import {
@@ -236,6 +237,10 @@ export const AddTaskDialog = ({
     if (open && !restoredOpening) setProjectId(selectedProjectId || undefined);
   }
   const draftMeetingId = meetingId ?? restoredMeetingId ?? null;
+  // Meeting notes B (2026-12-12): while a meeting records, a new task joins it (Index
+  // links it after the save). A task already tied to a meeting keeps that one.
+  const recordingNow = useMeetingRecordingActive();
+  const willLinkToMeeting = recordingNow && !draftMeetingId;
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setUserId(data.user?.id ?? null));
@@ -779,6 +784,12 @@ export const AddTaskDialog = ({
   // the body on the phone dialog (same spacing as before).
   const formFooter = (
     <div className="flex flex-col items-end gap-2 pt-4">
+        {willLinkToMeeting && (
+          <p data-testid="add-task-meeting-link" className="text-xs text-muted-foreground flex items-center gap-1.5">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden />
+            Will be linked to the meeting
+          </p>
+        )}
         {failed && (
           <p data-testid="add-task-save-status" role="status" className="text-sm text-destructive">
             Not saved, retrying

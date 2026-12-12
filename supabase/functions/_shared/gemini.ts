@@ -303,7 +303,23 @@ export function stripMarkdown(text: string): string {
     .replace(/`([^`]+)`/g, "$1");
 }
 
-export function getSummaryPrompt(transcript: string, detailLevel: string, durationSeconds: number): string {
+/**
+ * The user's own notes taken during the meeting (meeting notes, 2026-12-12). Empty
+ * or whitespace-only notes add nothing, so the prompt stays byte-identical to the
+ * one before notes existed.
+ */
+export const USER_NOTES_HEADING = "The user's own notes taken during the meeting (give them weight):";
+
+export function userNotesBlock(notes?: string | null): string {
+  const n = (notes ?? "").trim();
+  if (!n) return "";
+  return `${USER_NOTES_HEADING}
+${n}
+
+`;
+}
+
+export function getSummaryPrompt(transcript: string, detailLevel: string, durationSeconds: number, notes?: string | null): string {
   const durationMin = Math.round(durationSeconds / 60);
   const levelConfig: Record<string, { maxSections: number; bulletGuidance: string; overviewGuidance: string; description: string }> = {
     concise: {
@@ -343,7 +359,7 @@ CRITICAL RULES:
 
 Return JSON: { "overview": "string", "outline": [{ "heading": "string", "points": ["string"] }] }
 
-Transcript:
+${userNotesBlock(notes)}Transcript:
 ${transcript}`;
 }
 
@@ -390,9 +406,10 @@ export async function generateSummary(
   apiKey: string,
   transcript: string,
   detailLevel: string,
-  durationSeconds: number
+  durationSeconds: number,
+  notes?: string | null
 ): Promise<string> {
-  const prompt = getSummaryPrompt(transcript, detailLevel, durationSeconds);
+  const prompt = getSummaryPrompt(transcript, detailLevel, durationSeconds, notes);
   const resp = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
     {

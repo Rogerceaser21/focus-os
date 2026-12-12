@@ -5,6 +5,7 @@ import Fuse from 'fuse.js';
 
 import { useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import { getLiveSessionId as getLiveRecordingSessionId, linkTaskToRecording } from '@/lib/meetingRecorder';
 import { useAuth } from '@/hooks/useAuth';
 import { Task, Project, TaskPriority, TaskStatus } from '@/types/task';
 import { TaskCard } from '@/components/TaskCard';
@@ -1810,6 +1811,10 @@ https://www.skyscanner.com`,
     && /focusos_tasks_pkey|\(id\)/.test(`${err.message ?? ''} ${err.details ?? ''}`);
 
   const handleAddTask = async (newTask: Task, opts?: { signal?: AbortSignal }): Promise<boolean> => {
+    // Meeting notes B (2026-12-12): a task created while a meeting records joins that
+    // meeting once its row exists. Read the session NOW, so an insert that lands after
+    // Stop still links to the meeting it was typed in. An explicit meetingId wins.
+    const recordingSessionId = newTask.meetingId ? null : getLiveRecordingSessionId();
     // Silent drop on a missing user is still a drop, but now the dialog sees it as a
     // failure (stays open, keeps retrying) instead of reporting success.
     if (!user) return false;
@@ -1853,6 +1858,7 @@ https://www.skyscanner.com`,
       if (!hydratedImagesRef.current) hydratedImagesRef.current = new Map();
       hydratedImagesRef.current.set(newTask.id, newTask.images || []);
       setAllTasks(prev => prev.some(t => t.id === newTask.id) ? prev : [...prev, newTask]);
+      if (recordingSessionId) linkTaskToRecording(newTask.id, recordingSessionId);
       return true;
     }
 
@@ -1871,6 +1877,7 @@ https://www.skyscanner.com`,
       hydratedImagesRef.current.set(inserted.id, inserted.images || []);
       setAllTasks(prev => prev.length === 0 || prev.some(t => t.id === inserted.id) ? prev : [...prev, inserted]);
     }
+    if (recordingSessionId) linkTaskToRecording(data?.id ?? newTask.id, recordingSessionId);
     // Toast is fired by AddTaskDialog; do not duplicate it here.
     return true;
   };
