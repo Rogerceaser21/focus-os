@@ -699,6 +699,77 @@ All colors MUST be HSL.
   border-radius: 22px;
 }
 
+/* Phone toasts (sonner.tsx adds .fos-toast-slim below 768 px): a slim
+   one-line pill at the very top, centred, as wide as its text up to the
+   screen minus 16 px a side. Long text ends in an ellipsis; the description
+   is hidden (one line only). Fill is near-opaque theme background so the text
+   keeps 4.5:1 on any wallpaper (frost kept). Error/warning carry a small x
+   at the right end. Desktop toasts never get this class. */
+html [data-sonner-toaster].fos-toast-slim[data-x-position] {
+  left: 16px;
+  right: 16px;
+  width: auto;
+  transform: none;
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast][data-styled='true'] {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 0;
+  padding: 8px 14px;
+  gap: 8px;
+  border-radius: 9999px;
+  background: hsl(var(--background) / 0.94);
+  color: hsl(var(--foreground));
+  border: 1px solid var(--gbrd, hsl(var(--border)));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  font-size: 13.5px;
+  line-height: 20px;
+  flex-wrap: nowrap;
+  overflow-wrap: normal;
+}
+/* Second toast in the phone stack tucks almost fully behind the front pill
+   (3 px peek, collapsed or tapped/expanded alike), so two toasts still keep
+   inside the top ~60 px instead of peeking a full sonner gap below. */
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast][data-front='false'][data-removed='false'][data-swiping='false'] {
+  --y: translateY(3px) scale(0.95);
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-content] {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-title] {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 20px;
+  color: hsl(var(--foreground));
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-description] {
+  display: none;
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-button] {
+  flex-shrink: 0;
+  height: 26px;
+  border-radius: 9999px;
+  padding: 0 10px;
+}
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-close-button] {
+  position: static;
+  order: 99;
+  transform: none;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-right: -6px;
+  background: transparent;
+  border: 0;
+  color: hsl(var(--foreground));
+}
+
 /* primary surfaces: translucent fill + real frost */
 .liquid-glass .bg-card,
 .liquid-glass .bg-popover,

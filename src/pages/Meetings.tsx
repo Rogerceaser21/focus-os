@@ -1156,9 +1156,11 @@ const Meetings = () => {
 
       {recordingState === 'recording' && (
         <div className={`lg-banner-in border-b ${isPaused ? 'bg-amber-500/10 border-amber-500/30' : 'bg-destructive/10 border-destructive/30'}`}>
-          <div className="max-w-4xl mx-auto lg-gutter py-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="relative">
+          <div data-testid="recording-banner" className="max-w-4xl mx-auto lg-gutter py-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {/* shrink-0 + room for the pulsing dot: on a 360-390 px phone the
+                  row squeezed this box and the dot sat over "Recording...". */}
+              <div data-testid="recording-banner-icon" className="relative shrink-0 h-6 w-6 mr-1">
                 {isPaused ? (
                   <Pause className="h-6 w-6 text-amber-500" />
                 ) : (
@@ -1168,8 +1170,8 @@ const Meetings = () => {
                   </>
                 )}
               </div>
-              <div>
-                <p className={`font-semibold ${isPaused ? 'text-amber-500' : 'text-destructive'}`}>
+              <div className="min-w-0">
+                <p className={`font-semibold truncate ${isPaused ? 'text-amber-500' : 'text-destructive'}`}>
                   {isPaused ? (recSnap.interrupted ? (recSnap.interruptReason === 'call' || !recSnap.interruptReason ? 'Interrupted (call or alarm)' : 'Interrupted (microphone stopped)') : 'Paused') : 'Recording...'}
                 </p>
                 {/* Same colour as the status line: muted grey vanished into the wallpaper on the phone. */}
@@ -1178,7 +1180,7 @@ const Meetings = () => {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div data-testid="recording-banner-actions" className="flex items-center gap-2 shrink-0">
               {isPaused ? (
                 <Button
                   variant="outline"
