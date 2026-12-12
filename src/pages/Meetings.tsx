@@ -45,7 +45,10 @@ import {
   isLiveInAnotherTab,
   discardSessionData,
   getSnapshot as getRecorderSnapshot,
+  getSessionDetails,
+  updateDetails as updateRecordingDetails,
 } from '@/lib/meetingRecorder';
+import { markDetailsEdited } from '@/lib/quickRecord';
 
 interface Participant {
   name: string;
@@ -203,6 +206,52 @@ const Meetings = () => {
   ]);
   const [showParticipants, setShowParticipants] = useState(shouldOpenNew);
   const [meetingName, setMeetingName] = useState('');
+
+  // Quick record (task c905d632): recording starts with one tap elsewhere, and the
+  // name / people form opens HERE while the session records (and while it saves),
+  // seeded from the recorder. Edits write straight back to the recorder session, so
+  // Stop saves them through the same process-meeting fields the old form fed.
+  // Seeding is derived during render (state latch keyed on session + details
+  // revision), never corrected after paint.
+  const liveDetailsSessionId =
+    (recSnap.phase === 'recording' || recSnap.phase === 'paused' || recSnap.phase === 'saving') && recSnap.sessionId
+      ? recSnap.sessionId
+      : null;
+  const liveDetails = liveDetailsSessionId ? getSessionDetails(liveDetailsSessionId) : null;
+  const editingLive = !!liveDetails;
+  const liveSeedKey = liveDetails ? `${liveDetailsSessionId}:${recSnap.detailsSeq}` : null;
+  const [seededLiveKey, setSeededLiveKey] = useState<string | null>(null);
+  if (liveSeedKey && liveDetails && liveSeedKey !== seededLiveKey) {
+    setSeededLiveKey(liveSeedKey);
+    setMeetingName(liveDetails.title);
+    const rows = liveDetails.participants.map((p) => ({ name: p.name, email: p.email }));
+    while (rows.length < 2) rows.push({ name: '', email: '' });
+    setParticipants(rows);
+  } else if (!liveSeedKey && seededLiveKey) {
+    // The live session is gone (saved): clear its values so New Meeting starts blank.
+    setSeededLiveKey(null);
+    setMeetingName('');
+    setParticipants([{ name: '', email: '' }, { name: '', email: '' }]);
+  }
+  const pushLiveDetails = (patch: { title?: string; participants?: Participant[] }) => {
+    if (!liveDetailsSessionId) return;
+    if (patch.title !== undefined) markDetailsEdited(liveDetailsSessionId, 'title');
+    if (patch.participants) markDetailsEdited(liveDetailsSessionId, 'participants');
+    if (updateRecordingDetails(liveDetailsSessionId, patch)) {
+      // Our own write bumps detailsSeq: mark it seeded so the half-typed rows
+      // (a blank name row is dropped by the recorder) are never re-seeded away.
+      setSeededLiveKey(`${liveDetailsSessionId}:${getRecorderSnapshot().detailsSeq}`);
+    }
+  };
+  const setNameEdited = (v: string) => {
+    setMeetingName(v);
+    if (editingLive) pushLiveDetails({ title: v });
+  };
+  const setParticipantsEdited = (v: Participant[]) => {
+    setParticipants(v);
+    if (editingLive) pushLiveDetails({ participants: v });
+  };
+  const detailsOpen = (showParticipants && recordingState === 'idle') || editingLive;
 
   // Delete state
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -1001,9 +1050,11 @@ const Meetings = () => {
           state during render; inert + pointer-events keep it untabbable closed. */}
       <div
         className="lg-reveal max-w-4xl mx-auto lg-gutter w-full"
-        data-state={showParticipants && recordingState === 'idle' ? 'open' : 'closed'}
-        aria-hidden={!(showParticipants && recordingState === 'idle')}
-        {...(showParticipants && recordingState === 'idle' ? {} : ({ inert: '' } as Record<string, string>))}
+        data-state={detailsOpen ? 'open' : 'closed'}
+        data-testid="meeting-details-card"
+        data-live={editingLive ? 'true' : undefined}
+        aria-hidden={!detailsOpen}
+        {...(detailsOpen ? {} : ({ inert: '' } as Record<string, string>))}
       >
         <div className="lg-reveal-clip">
         <div className="lg-reveal-content">
@@ -1014,8 +1065,9 @@ const Meetings = () => {
               </h3>
               <Input
                 placeholder="Enter meeting name (required)"
+                aria-label="Meeting name"
                 value={meetingName}
-                onChange={(e) => setMeetingName(e.target.value)}
+                onChange={(e) => setNameEdited(e.target.value)}
                 className="max-w-md"
               />
             </div>
@@ -1030,7 +1082,7 @@ const Meetings = () => {
                   onChange={(e) => {
                     const updated = [...participants];
                     updated[i] = { ...updated[i], name: e.target.value };
-                    setParticipants(updated);
+                    setParticipantsEdited(updated);
                   }}
                   className="flex-1"
                 />
@@ -1041,7 +1093,7 @@ const Meetings = () => {
                   onChange={(e) => {
                     const updated = [...participants];
                     updated[i] = { ...updated[i], email: e.target.value };
-                    setParticipants(updated);
+                    setParticipantsEdited(updated);
                   }}
                   className="flex-1"
                 />
@@ -1050,7 +1102,7 @@ const Meetings = () => {
                     variant="ghost"
                     size="icon"
                     className="shrink-0"
-                    onClick={() => setParticipants(participants.filter((_, j) => j !== i))}
+                    onClick={() => setParticipantsEdited(participants.filter((_, j) => j !== i))}
                   >
                     <X className="h-4 w-4" />
                   </Button>
@@ -1068,6 +1120,7 @@ const Meetings = () => {
                 Add Participant
               </Button>
               <div className="flex-1" />
+              {!editingLive && (
               <Button
                 className="gap-2"
                 onClick={() => {
@@ -1082,6 +1135,7 @@ const Meetings = () => {
                 <Mic className="h-4 w-4" />
                 Start Recording
               </Button>
+              )}
             </div>
           </div>
         </div>

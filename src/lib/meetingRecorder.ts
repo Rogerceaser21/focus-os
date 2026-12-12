@@ -89,6 +89,8 @@ export interface RecorderSnapshot {
   /** Bumped each time a save fails; `failedSessionId` is that save's session. */
   failedSeq: number;
   failedSessionId: string | null;
+  /** Bumped each time updateDetails changes a session's title or participants. */
+  detailsSeq: number;
 }
 
 export const RECORDING_SESSION_STORAGE_KEY = 'focusos-meeting-recording-sessions';
@@ -242,6 +244,7 @@ const initial: RecorderSnapshot = {
   saved: null,
   failedSeq: 0,
   failedSessionId: null,
+  detailsSeq: 0,
 };
 
 let snapshot: RecorderSnapshot = initial;
@@ -587,6 +590,59 @@ function flush() {
     a.flushRequested = false;
     enqueueBuffer(a, true);
   }
+}
+
+/* ─── details after start (quick record, 2026-12-12) ───── */
+
+/** Every job that still belongs to this session: live (web or native) or saving. */
+function jobsForSession(sessionId: string): Job[] {
+  const out: Job[] = [];
+  if (active?.job.sessionId === sessionId) out.push(active.job);
+  if (nativeJob?.sessionId === sessionId) out.push(nativeJob);
+  jobs.forEach((j) => {
+    if (j.sessionId === sessionId && !out.includes(j)) out.push(j);
+  });
+  const ns = nativeSaves.get(sessionId);
+  if (ns && !out.includes(ns.job)) out.push(ns.job);
+  return out;
+}
+
+/** Title and participants of a live or saving session, or null when it is gone. */
+export function getSessionDetails(sessionId: string): { title: string; participants: MeetingParticipant[] } | null {
+  const job = jobsForSession(sessionId)[0];
+  if (!job) return null;
+  const live = snapshot.sessionId === sessionId && (snapshot.phase === 'recording' || snapshot.phase === 'paused');
+  return { title: live ? snapshot.title : job.title, participants: job.participants.map((p) => ({ ...p })) };
+}
+
+/**
+ * Change the title and/or participants of a session that is recording or still
+ * saving. A session id that no longer matches anything is ignored, so a late
+ * calendar answer can never land on a different recording. Returns false then.
+ * Once process-meeting has been called the row owns the values (edit them on the
+ * meeting page).
+ */
+export function updateDetails(
+  sessionId: string,
+  patch: { title?: string; participants?: MeetingParticipant[] },
+): boolean {
+  const targets = jobsForSession(sessionId);
+  if (targets.length === 0) return false;
+  const participants = patch.participants?.filter((p) => p.name.trim());
+  for (const j of targets) {
+    if (j.finalizing) continue;
+    if (patch.title !== undefined) j.title = patch.title;
+    if (participants) j.participants = participants;
+  }
+  writePersisted({
+    sessionId,
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(participants ? { participants } : {}),
+  });
+  const snapPatch: Partial<RecorderSnapshot> = { detailsSeq: snapshot.detailsSeq + 1 };
+  if (patch.title !== undefined && snapshot.sessionId === sessionId) snapPatch.title = patch.title;
+  setSnapshot(snapPatch);
+  return true;
 }
 
 /* ─── lifecycle ───────────────────────────────────────── */

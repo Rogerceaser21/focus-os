@@ -2,10 +2,11 @@ import React, { useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useMeetingRecordingActive, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
+import { startQuickRecording } from '@/lib/quickRecord';
 
 interface RecordFABProps {
   onBrainDump?: () => void;
-  /** If provided, called instead of navigating to /meetings?new=true */
+  /** If provided, called instead of starting a quick recording (src/lib/quickRecord.ts). */
   onMeeting?: () => void;
   /** Compact mode: hide expand menu, only double-tap-to-home works. */
   compact?: boolean;
@@ -125,10 +126,16 @@ const RecordFAB: React.FC<RecordFABProps> = ({ onBrainDump, onMeeting, compact =
                 setFabExpanded(false);
                 if (onMeeting) {
                   onMeeting();
+                } else if (meetingRecording) {
+                  // Already recording: open it (name and people are editable there).
+                  navigate('/meetings');
                 } else {
-                  navigate('/meetings?new=true');
+                  // One tap = recording (task c905d632): no form, stay on this page.
+                  void startQuickRecording();
                 }
               }}
+              data-testid="fab-record-meeting"
+              aria-label="Record meeting"
             >
               <svg viewBox="0 0 24 24" className="w-5 h-5 text-primary" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />

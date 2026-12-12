@@ -33,6 +33,7 @@ import { ProjectsDrawerHost } from '@/components/ProjectsDrawerHost';
 import { HomeTour } from '@/components/HomeTour';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import { useMeetingRecordingActive, isRecording as isMeetingRecording, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
+import { startQuickRecording } from '@/lib/quickRecord';
 import { useBrainDumpLive, type BrainDumpTask, type ProjectInfo } from '@/hooks/useBrainDumpLive';
 import { BrainDumpDebugOverlay } from '@/components/BrainDumpDebugOverlay';
 import { BrainDumpVoiceBars } from '@/components/BrainDumpVoiceBars';
@@ -1332,7 +1333,8 @@ const Home = () => {
             aria-hidden={meetingRecording || undefined}>
               <button
               data-home-tour-step="record-meeting"
-              onClick={() => navigate('/meetings')}
+              data-testid="home-record-meeting"
+              onClick={() => { void startQuickRecording(); }}
               className="lg-btn"
               style={{ padding: '11px 22px', fontSize: 14 }}>
                 <Video size={16} />
