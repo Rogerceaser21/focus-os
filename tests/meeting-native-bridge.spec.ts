@@ -255,11 +255,9 @@ test('native recorder: a start that times out sends discard and records nothing'
   await installFakeNative(page);
   await page.addInitScript(() => localStorage.setItem('__fakeNoStart', '1'));
   await bootRig(page, context, { tuning: { nativeStartMs: 1500 } });
-  await page.goto('/meetings?new=true');
-  const input = page.getByPlaceholder('Enter meeting name (required)');
-  await input.waitFor({ state: 'visible', timeout: 20_000 });
-  await input.fill('Slow prompt');
-  await page.getByRole('button', { name: 'Start Recording' }).click();
+  // Re-pointed f37480dc: no pre-start form; New Meeting starts with one tap.
+  await page.goto('/meetings');
+  await page.getByRole('button', { name: /New Meeting/ }).click();
 
   await expect.poll(async () => (await msgs(page)).some((x) => x.cmd === 'discard' && x.sessionId === SESSION_ID), {
     timeout: 15_000,

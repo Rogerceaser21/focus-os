@@ -97,14 +97,30 @@ let inFlight = false;
  * awaited before the recorder's start, so the mic prompt keeps the user gesture).
  * Resolves true when recording started.
  */
-export async function startQuickRecording(opts?: { projectId?: string | null }): Promise<boolean> {
+export async function startQuickRecording(opts?: {
+  projectId?: string | null;
+  /** A calendar event already known (the Meetings "Happening now" card): its title
+   *  and guests are used from the first frame and no second lookup is made. */
+  event?: CalendarNowEvent | null;
+}): Promise<boolean> {
   if (inFlight) return false;
+  // One recording only: a tap while a session is live or starting does nothing.
+  const phase = getSnapshot().phase;
+  if (phase === 'recording' || phase === 'paused') return false;
   inFlight = true;
+  const known = opts?.event ?? null;
   const startedPromise = startMeetingRecording({
-    title: dateTimeTitle(),
+    title: known?.summary.trim() || dateTimeTitle(),
     projectId: opts?.projectId ?? null,
-    participants: [],
+    participants: known ? attendeesToParticipants(known.attendees) : [],
   });
+  if (known) {
+    try {
+      return await startedPromise;
+    } finally {
+      inFlight = false;
+    }
+  }
   // Asked in parallel with the mic prompt; the 3 s budget counts from the moment
   // recording is live, so a slow permission prompt does not eat it.
   const calendarRaw = lookupCalendarNow(60_000);

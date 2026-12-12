@@ -49,7 +49,8 @@ import {
   updateDetails as updateRecordingDetails,
   onMeetingRowCreated,
 } from '@/lib/meetingRecorder';
-import { markDetailsEdited } from '@/lib/quickRecord';
+import { markDetailsEdited, startQuickRecording } from '@/lib/quickRecord';
+import { HappeningNowCard } from '@/components/HappeningNowCard';
 
 interface Participant {
   name: string;
@@ -118,9 +119,17 @@ const TERMINAL_PROCESSING_STATUSES = new Set(['done', 'error']);
 
 const Meetings = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const projectId = searchParams.get('project');
-  const shouldOpenNew = searchParams.get('new') === 'true';
+  // `?new=true` (old pre-start form link) never starts a recording on a plain page
+  // load or reload: it is stripped and the list shows. New Meeting is one tap.
+  const hasNewParam = searchParams.get('new') === 'true';
+  useEffect(() => {
+    if (!hasNewParam) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [hasNewParam, searchParams, setSearchParams]);
   const tourParam = searchParams.get('tour');
   const { user, loading: authLoading } = useAuth();
   const queryClient = useQueryClient();
@@ -205,7 +214,6 @@ const Meetings = () => {
     { name: '', email: '' },
     { name: '', email: '' },
   ]);
-  const [showParticipants, setShowParticipants] = useState(shouldOpenNew);
   const [meetingName, setMeetingName] = useState('');
   // The user's own notes (meeting notes, 2026-12-12): typed before Start they ride the
   // start options; while recording they write straight to the recorder session.
@@ -263,7 +271,8 @@ const Meetings = () => {
     setParticipants(v);
     if (editingLive) pushLiveDetails({ participants: v });
   };
-  const detailsOpen = (showParticipants && recordingState === 'idle') || editingLive;
+  // The details card is the live-session editor only (task f37480dc: no pre-start form).
+  const detailsOpen = editingLive;
 
   // Delete state
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -849,13 +858,11 @@ const Meetings = () => {
 
   /* ─── Recording (singleton in src/lib/meetingRecorder.ts) ─── */
 
-  const handleStartRecording = useCallback(async () => {
-    await startMeetingRecording({
-      title: meetingNameRef.current.trim(),
-      projectId: projectId || null,
-      participants: participantsRef.current,
-      notes: meetingNotesRef.current,
-    });
+  // New Meeting (and "Record Your First Meeting"): ONE tap starts recording through
+  // the same shared start as Home's Record Meeting (date-time title, calendar fills
+  // in). Name, people and notes are edited in the live details card / pencil sheet.
+  const handleStartRecording = useCallback(() => {
+    void startQuickRecording({ projectId: projectId || null });
   }, [projectId]);
 
   const handlePauseRecording = useCallback(() => pauseMeetingRecording(), []);
@@ -1044,15 +1051,10 @@ const Meetings = () => {
               </div>
             )}
           </div>
-          {recordingState === 'idle' && !showParticipants && (
-            <Button className="gap-2" onClick={() => setShowParticipants(true)} data-meetings-tour-step="new-meeting">
+          {recordingState === 'idle' && (
+            <Button className="gap-2" onClick={handleStartRecording} data-meetings-tour-step="new-meeting">
               <Plus className="h-4 w-4" />
               New Meeting
-            </Button>
-          )}
-          {recordingState === 'idle' && showParticipants && (
-            <Button variant="ghost" size="sm" onClick={() => setShowParticipants(false)}>
-              <X className="h-4 w-4" />
             </Button>
           )}
         </div>
@@ -1146,22 +1148,6 @@ const Meetings = () => {
                 Add Participant
               </Button>
               <div className="flex-1" />
-              {!editingLive && (
-              <Button
-                className="gap-2"
-                onClick={() => {
-                  if (!meetingName.trim()) {
-                    toast.error('Please enter a meeting name');
-                    return;
-                  }
-                  setShowParticipants(false);
-                  handleStartRecording();
-                }}
-              >
-                <Mic className="h-4 w-4" />
-                Start Recording
-              </Button>
-              )}
             </div>
           </div>
         </div>
@@ -1265,6 +1251,10 @@ const Meetings = () => {
 
       {/* Content */}
       <div className="max-w-4xl mx-auto lg-gutter pb-6">
+        <HappeningNowCard
+          busy={recordingState !== 'idle' || recSnap.phase !== 'idle'}
+          projectId={projectId}
+        />
         {/* Orphaned session recovery banner */}
         {orphanedSession && recordingState === 'idle' && (
           <Card className="mb-4 border-amber-500/50 bg-amber-500/10">

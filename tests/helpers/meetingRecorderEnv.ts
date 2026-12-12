@@ -119,14 +119,22 @@ export async function spaGo(page: Page, path: string) {
   }, path);
 }
 
-/** Open /meetings with the new-meeting card, name it and press Start Recording. */
+/** Open /meetings, tap New Meeting (one tap starts, task f37480dc), then name the
+ *  live session in the details card (the old pre-start form is gone). */
 export async function startMeetingRecording(page: Page, name = 'Weekly sync') {
-  await page.goto('/meetings?new=true');
-  const input = page.getByPlaceholder('Enter meeting name (required)');
-  await input.waitFor({ state: 'visible', timeout: 20_000 });
-  await input.fill(name);
-  await page.getByRole('button', { name: 'Start Recording' }).click();
+  await page.goto('/meetings');
+  await tapNewMeetingAndName(page, name);
+}
+
+/** On /meetings: tap New Meeting, wait for recording, type the name in the live card. */
+export async function tapNewMeetingAndName(page: Page, name: string) {
+  const btn = page.getByRole('button', { name: /New Meeting/ });
+  await btn.waitFor({ state: 'visible', timeout: 20_000 });
+  await btn.click();
   await page.getByText('Recording...').first().waitFor({ state: 'visible', timeout: 15_000 });
+  const input = page.getByLabel('Meeting name');
+  await input.waitFor({ state: 'visible', timeout: 10_000 });
+  await input.fill(name);
 }
 
 /** "m:ss" or "h:mm:ss" -> seconds. */

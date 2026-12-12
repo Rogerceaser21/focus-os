@@ -21,6 +21,7 @@ import {
   readRecords,
   idbChunkCount,
   SESSION_ID,
+  tapNewMeetingAndName,
 } from './helpers/meetingRecorderEnv';
 
 test.use({
@@ -366,11 +367,8 @@ test('(j) a waiting save is a background save: New Meeting works, a second recor
   await expect(page.locator('[data-processing-banner-label]')).toHaveCount(0);
 
   // New Meeting is usable and a second recording can start while the first waits.
-  await page.getByRole('button', { name: /New Meeting/ }).click();
-  const input = page.getByPlaceholder('Enter meeting name (required)');
-  await input.fill('Second');
-  await page.getByRole('button', { name: 'Start Recording' }).click();
-  await expect(page.getByText('Recording...').first()).toBeVisible({ timeout: 15_000 });
+  // (Re-pointed f37480dc: New Meeting now starts at once; the name is typed after.)
+  await tapNewMeetingAndName(page, 'Second');
   expect(rig.startCalls).toBe(2);
   expect(Object.keys(await readRecords(page)).length).toBe(2);
 
