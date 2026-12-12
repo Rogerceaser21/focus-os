@@ -1,11 +1,13 @@
 // PROJECTS PANEL PACE PICKER (2026-12-12, Focus OS task 4b86efc4). Igor: on the phone the Projects
 // panel is "way too fast", not like an iPhone app. Step 1 is a pace picker inside the ?tweaks motion
 // panel (src/components/dev/MotionTweaks.tsx) so he can try three paces on his iPhone:
-//   Now    380 ms in / 260 ms out, cubic-bezier(0.32, 0.72, 0, 1)   (the shipped pace, unchanged)
+//   Now    380 ms in / 260 ms out, cubic-bezier(0.32, 0.72, 0, 1)   (the pace shipped before 12 Dec)
 //   Calm   500 ms in / 340 ms out, cubic-bezier(0.33, 1, 0.68, 1)
 //   Calmer 600 ms in / 400 ms out, a critically damped spring as linear(...)
-// The default pace must not change: without ?tweaks the panel keeps 380 / 260 on the iOS sheet curve,
-// and a stored pick is never applied.
+// Step 2 (12 Dec 2026, Igor: "calmer is good"): Calmer is the DEFAULT below 768 px (index.css, same
+// breakpoint as useIsMobile). At 768 px and wider (touch or mouse) the default stays Now. Without
+// ?tweaks a stored pick is never applied. With ?tweaks and nothing stored, the panel highlights the
+// default for the current width, and RESET returns to it.
 //
 // Real demo account (sign-in only, nothing is created or changed in the backend). Phone size 390x844,
 // mobile-touch project. The open is fired by a real touch tap on the dock's Projects button.
@@ -170,24 +172,108 @@ const closeByOverlay = async (page: Page) => {
   return m;
 };
 
-// ---------- (a) without ?tweaks the pace is unchanged ----------
-test('(a) without ?tweaks: open 380 ms and close 260 ms on cubic-bezier(0.32, 0.72, 0, 1); no tweaks panel', async ({ page }) => {
+// ---------- (a) without ?tweaks the phone default is Calmer ----------
+test('(a) without ?tweaks at 390 wide: open 600 ms and close 400 ms on the Calmer spring, 80% of the open at about 255 ms; no tweaks panel', async ({ page }) => {
+  test.setTimeout(90_000);
   await gotoApp(page, '/app');
   await expect(page.locator('[data-testid="motion-tweaks"]')).toHaveCount(0);
-  const want = await computedEase(page, 'cubic-bezier(0.32, 0.72, 0, 1)');
+  const want = await computedEase(page, SPRING);
   const closed = await panelTransition(page);
   console.log(`[a] closed: ${JSON.stringify(closed)}`);
-  expect(closed.dur).toBe('0.26s');
+  expect(closed.dur).toBe('0.4s');
   expect(closed.ease).toBe(want);
-  const mo = await openByDock(page);
-  const open = await panelTransition(page);
-  console.log(`[a] open: ${JSON.stringify(open)}; 80% at ${mo.t80.toFixed(0)} ms (anim clock ${mo.t80ct?.toFixed(0)}), ran ${mo.dur} ms`);
-  expect(open.dur).toBe('0.38s');
-  expect(open.ease).toBe(want);
-  expect(mo.dur).toBe(380);
-  const mc = await closeByOverlay(page);
-  expect(mc.dur).toBe(260);
+  const t80: number[] = [];
+  for (let rep = 0; rep < 3; rep++) {
+    const mo = await openByDock(page);
+    const open = await panelTransition(page);
+    console.log(`[a] open: ${JSON.stringify(open)}; 80% at ${mo.t80.toFixed(0)} ms (anim clock ${mo.t80ct?.toFixed(0)}), ran ${mo.dur} ms`);
+    expect(open.dur).toBe('0.6s');
+    expect(open.ease).toBe(want);
+    expect(mo.dur).toBe(600);
+    expect(mo.x0, 'started closed').toBeLessThanOrEqual(-300);
+    expect(Math.abs(mo.x1), 'ended open').toBeLessThanOrEqual(0.5);
+    t80.push(mo.t80);
+    await page.waitForTimeout(200);
+    const mc = await closeByOverlay(page);
+    expect(mc.dur).toBe(400);
+    await page.waitForTimeout(300);
+  }
+  console.log(`[a] 80% of open travel at ${t80.map((v) => v.toFixed(0)).join(', ')} ms (median ${median(t80).toFixed(0)})`);
+  expect(Math.abs(median(t80) - 255), '80% at about 255 ms').toBeLessThanOrEqual(T80_TOL);
   expect(await htmlVars(page)).toEqual({ inMs: '', outMs: '', ease: '' });
+});
+
+// ---------- (a2) the breakpoint: 767 is a phone; 768, 1024 (touch) and 1512 (mouse) keep Now ----------
+// /home mounts the overlay drawer (.lg-side[data-state]) at EVERY width; /app at 768 px and wider has the
+// in-flow sidebar div with no data-state, so it has no drawer transition to check.
+test('(a2) default by width: 767 -> 600/400 spring; 768 and 1024 touch, 1512 mouse -> 380/260 cubic-bezier(0.32, 0.72, 0, 1); /app at 768+ has no data-state panel', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const sizes = [
+    { w: 767, h: 1024, touch: true, inS: '0.6s', outS: '0.4s', ease: SPRING, inMs: 600, outMs: 400 },
+    { w: 768, h: 1024, touch: true, inS: '0.38s', outS: '0.26s', ease: 'cubic-bezier(0.32, 0.72, 0, 1)', inMs: 380, outMs: 260 },
+    { w: 1024, h: 1366, touch: true, inS: '0.38s', outS: '0.26s', ease: 'cubic-bezier(0.32, 0.72, 0, 1)', inMs: 380, outMs: 260 },
+    { w: 1512, h: 982, touch: false, inS: '0.38s', outS: '0.26s', ease: 'cubic-bezier(0.32, 0.72, 0, 1)', inMs: 380, outMs: 260 },
+  ];
+  for (const z of sizes) {
+    const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, hasTouch: z.touch, isMobile: z.touch });
+    await ctx.addInitScript((entries: { name: string; value: string }[]) => {
+      for (const e of entries) if (localStorage.getItem(e.name) === null) localStorage.setItem(e.name, e.value);
+    }, authStorage);
+    const page = await ctx.newPage();
+    await page.goto('/home');
+    await expect(page.locator(PANEL)).toHaveCount(1, { timeout: 30000 });
+    await page.waitForTimeout(1500);
+    const want = await computedEase(page, z.ease);
+    const closed = await panelTransition(page);
+    const btn = page.locator('[data-home-tour-step="projects"]').first();
+    await expect(btn).toBeVisible({ timeout: 30000 });
+    if (z.touch) await btn.tap(); else await btn.click();
+    await expect(page.locator(PANEL).first()).toHaveAttribute('data-state', 'open');
+    const open = await panelTransition(page);
+    const running = await page.locator(PANEL).first().evaluate((el) => {
+      const a = el.getAnimations().find((x) => (x as CSSTransition).transitionProperty === 'transform');
+      return a ? Number(a.effect?.getComputedTiming().duration) : null;
+    });
+    console.log(`[a2] ${z.w}x${z.h} ${z.touch ? 'touch' : 'mouse'} /home: closed ${JSON.stringify(closed)}; open ${JSON.stringify(open)}; running open ${running} ms`);
+    expect(closed.dur, `${z.w}: close duration`).toBe(z.outS);
+    expect(closed.ease, `${z.w}: close curve`).toBe(want);
+    expect(open.dur, `${z.w}: open duration`).toBe(z.inS);
+    expect(open.ease, `${z.w}: open curve`).toBe(want);
+    expect(running, `${z.w}: running open transition`).toBe(z.inMs);
+    if (z.w === 767 || z.w === 1024) {
+      // ?tweaks with nothing stored highlights the live default for this width
+      await page.goto('/home?tweaks');
+      await expect(page.locator(PANEL)).toHaveCount(1, { timeout: 30000 });
+      await setTweaksOpen(page, true);
+      const id = z.inMs === 600 ? 'calmer' : 'now';
+      await expect(page.locator(`[data-testid="pace-${id}"]`)).toHaveAttribute('aria-pressed', 'true');
+      const ls = await page.locator('[data-testid="motion-tweaks-panel"] label').evaluateAll((x) => x.map((l) => l.textContent ?? ''));
+      expect(ls.find((t) => t.startsWith('Drawer in'))).toContain(`${z.inMs}ms`);
+      expect(ls.find((t) => t.startsWith('Drawer out'))).toContain(`${z.outMs}ms`);
+      console.log(`[a2] ${z.w} ?tweaks: ${id} highlighted, sliders ${z.inMs}/${z.outMs}`);
+    }
+    if (z.w >= 768) {
+      await page.goto('/app');
+      await expect(page.locator('.lg-side').first()).toBeVisible({ timeout: 30000 });
+      const n = await page.locator('.lg-side[data-state]').count();
+      console.log(`[a2] ${z.w} /app: .lg-side[data-state] count ${n}`);
+      expect(n, `${z.w} /app: in-flow sidebar, no data-state drawer`).toBe(0);
+    }
+    await ctx.close();
+  }
+});
+
+// ---------- (a3) reduced motion still wins: 150 ms ----------
+test('(a3) reduced motion at 390 wide: open and close 150 ms', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await gotoApp(page, '/app');
+  const closed = await panelTransition(page);
+  await tapCentre(page, DOCK_BTN);
+  await expect(page.locator(PANEL).first()).toHaveAttribute('data-state', 'open');
+  const open = await panelTransition(page);
+  console.log(`[a3] reduced motion: closed ${JSON.stringify(closed)}; open ${JSON.stringify(open)}`);
+  expect(closed.dur).toBe('0.15s');
+  expect(open.dur).toBe('0.15s');
 });
 
 // ---------- (b) each preset: computed transition + measured 80% time ----------
@@ -240,9 +326,17 @@ test('(b) with ?tweaks: each preset gives its duration, curve and 80%-of-travel 
 });
 
 // ---------- (c) persistence and RESET ----------
-test('(c) a pick survives a reload with ?tweaks; RESET returns to Now; without ?tweaks a stored pick is not applied', async ({ page }) => {
+test('(c) nothing stored = Calmer highlighted at 390; a pick survives a reload with ?tweaks; RESET returns to Calmer (the phone default); without ?tweaks a stored pick is not applied', async ({ page }) => {
   await gotoApp(page, '/app?tweaks');
   console.log(`[c] after load the address is ${page.url()}`);
+  // nothing stored: the live phone default is highlighted and the sliders show it
+  await setTweaksOpen(page, true);
+  await expect(page.locator('[data-testid="pace-calmer"]')).toHaveAttribute('aria-pressed', 'true');
+  const fresh = await page.locator('[data-testid="motion-tweaks-panel"] label').evaluateAll((ls) => ls.map((l) => l.textContent ?? ''));
+  expect(fresh.find((t) => t.startsWith('Drawer in'))).toContain('600ms');
+  expect(fresh.find((t) => t.startsWith('Drawer out'))).toContain('400ms');
+  expect(await htmlVars(page)).toEqual({ inMs: '', outMs: '', ease: '' });
+  await setTweaksOpen(page, false);
   await pickPace(page, 'calm');
   expect(await page.evaluate((k) => localStorage.getItem(k), PACE_KEY)).toBe('calm');
 
@@ -264,28 +358,31 @@ test('(c) a pick survives a reload with ?tweaks; RESET returns to Now; without ?
   expect(keptTweaks, 'the address keeps ?tweaks across a reload').toBe(true);
   expect(await htmlVars(page)).toEqual({ inMs: '500ms', outMs: '340ms', ease: 'cubic-bezier(0.33, 1, 0.68, 1)' });
 
-  // RESET
+  // RESET returns to the phone default (Calmer), with no inline values left
   await setTweaksOpen(page, true);
   await tapCentre(page, '[data-testid="motion-tweaks-panel"] button:has-text("RESET")');
-  await expect(page.locator('[data-testid="pace-now"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-testid="pace-calmer"]')).toHaveAttribute('aria-pressed', 'true');
   expect(await htmlVars(page)).toEqual({ inMs: '', outMs: '', ease: '' });
   expect(await page.evaluate((k) => localStorage.getItem(k), PACE_KEY)).toBeNull();
+  const afterReset = await page.locator('[data-testid="motion-tweaks-panel"] label').evaluateAll((ls) => ls.map((l) => l.textContent ?? ''));
+  expect(afterReset.find((t) => t.startsWith('Drawer in'))).toContain('600ms');
+  expect(afterReset.find((t) => t.startsWith('Drawer out'))).toContain('400ms');
   await setTweaksOpen(page, false);
-  const now = await panelTransition(page);
-  expect(now.dur).toBe('0.26s');
-  expect(now.ease).toBe(await computedEase(page, 'cubic-bezier(0.32, 0.72, 0, 1)'));
+  const def = await panelTransition(page);
+  expect(def.dur).toBe('0.4s');
+  expect(def.ease).toBe(await computedEase(page, SPRING));
 
-  // store Calmer, then load WITHOUT ?tweaks
-  await pickPace(page, 'calmer');
+  // store Now (not the default), then load WITHOUT ?tweaks
+  await pickPace(page, 'now');
   await gotoApp(page, '/app');
-  expect(await page.evaluate((k) => localStorage.getItem(k), PACE_KEY), 'the pick is still stored').toBe('calmer');
+  expect(await page.evaluate((k) => localStorage.getItem(k), PACE_KEY), 'the pick is still stored').toBe('now');
   await expect(page.locator('[data-testid="motion-tweaks"]')).toHaveCount(0);
   expect(await htmlVars(page)).toEqual({ inMs: '', outMs: '', ease: '' });
   const plain = await panelTransition(page);
-  expect(plain.dur).toBe('0.26s');
-  expect(plain.ease).toBe(await computedEase(page, 'cubic-bezier(0.32, 0.72, 0, 1)'));
+  expect(plain.dur).toBe('0.4s');
+  expect(plain.ease).toBe(await computedEase(page, SPRING));
   const mo = await openByDock(page);
-  expect(mo.dur, 'stored Calmer not applied without ?tweaks').toBe(380);
+  expect(mo.dur, 'stored Now not applied without ?tweaks').toBe(600);
 });
 
 // ---------- (d) fits a 390x844 phone; MOTION button above the dock; taps land ----------
@@ -377,8 +474,8 @@ test('(d2) at 390x660 (iPhone Safari with its bars) the tweaks panel scrolls ins
     expect(b.y, `${id} visible without scrolling`).toBeGreaterThanOrEqual(panel.y);
     expect(b.y + b.height, `${id} visible without scrolling`).toBeLessThanOrEqual(panel.y + panel.height);
   }
-  await tapCentre(page, '[data-testid="pace-calmer"]');
-  await expect(page.locator('[data-testid="pace-calmer"]')).toHaveAttribute('aria-pressed', 'true');
+  await tapCentre(page, '[data-testid="pace-now"]');
+  await expect(page.locator('[data-testid="pace-now"]')).toHaveAttribute('aria-pressed', 'true');
   const reset = page.locator('[data-testid="motion-tweaks-panel"] button:has-text("RESET")');
   await reset.scrollIntoViewIfNeeded();
   expect(await panelLoc.evaluate((el) => el.scrollTop), 'the panel itself scrolled').toBeGreaterThan(0);
@@ -389,7 +486,7 @@ test('(d2) at 390x660 (iPhone Safari with its bars) the tweaks panel scrolls ins
   });
   expect(onTop, 'RESET on top at its centre after scrolling').toBe(true);
   await tapCentre(page, '[data-testid="motion-tweaks-panel"] button:has-text("RESET")');
-  await expect(page.locator('[data-testid="pace-now"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-testid="pace-calmer"]')).toHaveAttribute('aria-pressed', 'true');
   expect(await htmlVars(page)).toEqual({ inMs: '', outMs: '', ease: '' });
 });
 

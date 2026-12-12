@@ -4,8 +4,9 @@
 // our pre conceived pace". On a phone (below 768 px, touch only) a swipe that starts at the left edge
 // of the screen and is RECOGNISED (30 px mostly rightward, or a flick faster than 0.5 px/ms over at
 // least 15 px) triggers the same open the Projects button does: the panel plays its own CSS open
-// transition (380 ms) from fully closed, and never moves with the finger, before or after. A leftward
-// swipe on the open panel, recognised the same way, triggers the overlay tap's close (260 ms).
+// transition (600 ms on the phone since 12 Dec 2026, the Calmer spring; was 380 ms) from fully closed,
+// and never moves with the finger, before or after. A leftward swipe on the open panel, recognised the
+// same way, triggers the overlay tap's close (400 ms on the phone; was 260 ms).
 // Width: both gestures live below 768 px only. At 768 px and wider (an iPad upright, about 820 px) a
 // touch on the open overlay drawer still gets the OLD grab-and-throw, unchanged (fix round 2: the brief
 // says 768 px and wider must not change, and no ruling extends the gesture there). Mouse unchanged.
@@ -314,8 +315,10 @@ const gotoMeetings = async (page: Page) => {
 };
 
 const MID = 422;
-const OPEN_MS = { minMs: 300, maxMs: 500 }; // the Projects button's own 380 ms open
-const CLOSE_MS = { minMs: 200, maxMs: 350 }; // the overlay tap's own 260 ms close
+// Phone pace since 12 Dec 2026 (index.css, below 768 px): Calmer, 600 ms open / 400 ms close on a
+// linear() spring. Same tolerance style as the old 380/260 bands (-80/+120 and -60/+90).
+const OPEN_MS = { minMs: 520, maxMs: 720 }; // the Projects button's own 600 ms open
+const CLOSE_MS = { minMs: 340, maxMs: 490 }; // the overlay tap's own 400 ms close
 const expectRestPositions = (m: Motion, what: string, opening: boolean) => {
   // closed = translateX(-100% - 60px) = -340 px; open = 0
   const [from, to] = opening ? [m.x0, m.x1] : [m.x1, m.x0];

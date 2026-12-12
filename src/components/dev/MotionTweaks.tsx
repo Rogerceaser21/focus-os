@@ -14,7 +14,11 @@ import React, { useEffect, useState } from 'react';
    --dur-drawer-in, --dur-drawer-out and --ease-drawer on <html> and is kept
    in localStorage (focusos_tweaks_drawer_pace). It is re-applied on mount,
    and this component only mounts with ?tweaks, so without the flag a stored
-   pick never changes the app. The default pace in index.css is untouched. */
+   pick never changes the app.
+   Default pace (2026-12-12, Igor: "calmer is good"): index.css makes Calmer
+   the default below 768 px (phones) and keeps Now at 768 px and wider. With
+   nothing stored this panel highlights the live default for the current
+   width, and RESET clears the inline values so that default applies again. */
 
 type Token = {
   varName: string;
@@ -45,7 +49,11 @@ const EASINGS: { label: string; value: string }[] = [
 type PaceId = 'now' | 'calm' | 'calmer';
 type Pace = { id: PaceId; label: string; inMs: number; outMs: number; ease: string };
 
-// Critically damped spring sampled as a CSS linear() curve.
+// Critically damped spring sampled as a CSS linear() curve. index.css holds a
+// COPY of this value as the phone default --ease-drawer (CSS cannot import it):
+// change both together. tests/drawer-pace-tweaks.spec.ts checks both against
+// its own copy (case a: the phone default, case b: the Calmer preset). Not
+// exported: this file must export only its component (react-refresh).
 const SPRING_LINEAR =
   'linear(0, 0.0354 4.2%, 0.1173 8.3%, 0.22 12.5%, 0.3277 16.7%, 0.4313 20.8%, 0.526 25%, 0.6096 29.2%, 0.6817 33.3%, 0.7428 37.5%, 0.7938 41.7%, 0.836 45.8%, 0.8705 50%, 0.8985 54.2%, 0.9211 58.3%, 0.9392 62.5%, 0.9537 66.7%, 0.9652 70.8%, 0.9743 75%, 0.9815 79.2%, 0.9872 83.3%, 0.9916 87.5%, 0.9951 91.7%, 0.9979 95.8%, 1)';
 
@@ -55,7 +63,15 @@ const PACES: Pace[] = [
   { id: 'calmer', label: 'Calmer', inMs: 600, outMs: 400, ease: SPRING_LINEAR },
 ];
 const PACE_KEY = 'focusos_tweaks_drawer_pace';
-const DRAWER_EASE_DEFAULT = PACES[0].ease;
+// Same breakpoint as useIsMobile and the index.css phone default.
+const PHONE_QUERY = '(max-width: 767px)';
+const supportsLinear = () =>
+  typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)');
+/** The pace index.css gives the panel at this width with no inline values set. */
+const defaultPace = (): Pace =>
+  typeof window !== 'undefined' && window.matchMedia(PHONE_QUERY).matches && supportsLinear()
+    ? PACES[2]
+    : PACES[0];
 
 const readStoredPace = (): Pace | null => {
   try {
@@ -72,12 +88,15 @@ const clearVar = (name: string) => document.documentElement.style.removeProperty
 
 const MotionTweaks = () => {
   const [open, setOpen] = useState(false);
-  const [durs, setDurs] = useState<Record<string, number>>(() =>
-    Object.fromEntries(DUR_TOKENS.map((t) => [t.varName, t.def])),
-  );
+  const defaultDurs = (p: Pace) => ({
+    ...Object.fromEntries(DUR_TOKENS.map((t) => [t.varName, t.def])),
+    '--dur-drawer-in': p.inMs,
+    '--dur-drawer-out': p.outMs,
+  });
+  const [durs, setDurs] = useState<Record<string, number>>(() => defaultDurs(defaultPace()));
   const [ease, setEase] = useState(EASINGS[0].value);
-  const [pace, setPace] = useState<PaceId>('now');
-  const [drawerEase, setDrawerEase] = useState(DRAWER_EASE_DEFAULT);
+  const [pace, setPace] = useState<PaceId>(() => defaultPace().id);
+  const [drawerEase, setDrawerEase] = useState(() => defaultPace().ease);
   const [copied, setCopied] = useState(false);
 
   const applyPace = (p: Pace) => {
@@ -105,6 +124,21 @@ const MotionTweaks = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // With nothing stored, follow the live default when the width crosses 768 px.
+  useEffect(() => {
+    const mql = window.matchMedia(PHONE_QUERY);
+    const onChange = () => {
+      // a stored pick or a hand-set slider owns the values: leave them
+      if (readStoredPace() || document.documentElement.style.getPropertyValue('--dur-drawer-in')) return;
+      const d = defaultPace();
+      setPace(d.id);
+      setDrawerEase(d.ease);
+      setDurs((cur) => ({ ...cur, '--dur-drawer-in': d.inMs, '--dur-drawer-out': d.outMs }));
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
   const onDur = (t: Token, v: number) => {
     setDurs((d) => ({ ...d, [t.varName]: v }));
     setVar(t.varName, `${v}ms`);
@@ -124,9 +158,10 @@ const MotionTweaks = () => {
     } catch {
       /* ignore */
     }
-    setPace('now');
-    setDrawerEase(DRAWER_EASE_DEFAULT);
-    setDurs(Object.fromEntries(DUR_TOKENS.map((t) => [t.varName, t.def])));
+    const d = defaultPace();
+    setPace(d.id);
+    setDrawerEase(d.ease);
+    setDurs(defaultDurs(d));
     setEase(EASINGS[0].value);
   };
 

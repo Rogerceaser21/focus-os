@@ -89,6 +89,31 @@ All colors MUST be HSL.
     --dur-complete: 1000ms;    /* task completion ritual, matches unmount timers */
   }
 
+  /* Phone Projects panel pace = "Calmer" (Igor, 12 Dec 2026, after trying the
+     three ?tweaks presets on his iPhone: "calmer is good"). Below 768 px only:
+     the same breakpoint as useIsMobile (src/hooks/use-mobile.tsx,
+     max-width: 767px), which is where the dock's Projects button and the
+     left-edge swipe open the portalled .lg-side[data-state] sheet on /app.
+     768 px and wider keep 380 / 260 on cubic-bezier(0.32, 0.72, 0, 1) above.
+     The rule is by width, not by page: the overlay drawer on /home and
+     /meetings (mounted at every width) also gets Calmer below 768 px and
+     keeps 380 / 260 at 768 px and wider.
+     The linear() value is a COPY of SPRING_LINEAR in
+     src/components/dev/MotionTweaks.tsx (CSS cannot import it): change both
+     together. Gated on linear() support: an engine without it (Safari before
+     17.2) would treat the token as invalid and the panel would jump with no
+     transition, so it keeps the shipped pace instead. Reduced motion (150 ms)
+     and data-dragging rules further down still win. */
+  @supports (transition-timing-function: linear(0, 1)) {
+    @media (max-width: 767px) {
+      :root {
+        --dur-drawer-in: 600ms;
+        --dur-drawer-out: 400ms;
+        --ease-drawer: linear(0, 0.0354 4.2%, 0.1173 8.3%, 0.22 12.5%, 0.3277 16.7%, 0.4313 20.8%, 0.526 25%, 0.6096 29.2%, 0.6817 33.3%, 0.7428 37.5%, 0.7938 41.7%, 0.836 45.8%, 0.8705 50%, 0.8985 54.2%, 0.9211 58.3%, 0.9392 62.5%, 0.9537 66.7%, 0.9652 70.8%, 0.9743 75%, 0.9815 79.2%, 0.9872 83.3%, 0.9916 87.5%, 0.9951 91.7%, 0.9979 95.8%, 1);
+      }
+    }
+  }
+
   /* Liquid Glass theme — wallpaper-adaptive materials (see src/lib/wallpaper.tsx).
      Default token set = frost (bright art wallpapers: Monet, Hokusai).
      [data-wallpaper] variants switch the material to smoke (dark art) or solid (plain).
