@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DialogTitle } from '@/components/ui/dialog';
 import { TouchDialog, TouchDialogContent } from '@/components/ui/touch-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { useMeetingRecorder, getSessionDetails, updateDetails } from '@/lib/meetingRecorder';
+import { useMeetingRecorder, getSessionDetails, updateDetails, registerDetailsFlusher } from '@/lib/meetingRecorder';
 import { markDetailsEdited } from '@/lib/quickRecord';
 
 /**
@@ -17,15 +17,25 @@ import { markDetailsEdited } from '@/lib/quickRecord';
  * (768+): the house centred dialog. Built on TouchDialog, required for text fields
  * on iOS (selection handles).
  *
- * Every keystroke goes to the recorder session (updateDetails), which mirrors it
- * to localStorage, so a reload or crash keeps it and Stop saves it with the
- * meeting. The sheet never pauses or stops the recording.
+ * Typing stays in this sheet's own state and goes to the recorder session
+ * (updateDetails, which mirrors it to localStorage) SAVE_DELAY_MS after the last
+ * keystroke (task a51335b0, 2026-12-14: a write plus a recorder notification on
+ * every keystroke woke the pill, banner and pages each time). It is also saved at
+ * once when the sheet closes (any way), the page goes hidden or away (pagehide),
+ * and before Stop or the final save read the details (registerDetailsFlusher), so
+ * no character is ever lost. Notes still land while the final save runs (status
+ * read, process-meeting); the name is fixed once process-meeting is sent.
+ * "Saving..." shows while unsaved text exists; "Saved" only when the session holds
+ * what the boxes show; "Not saved" when it refused it (e.g. a name typed too late).
+ * The sheet never pauses or stops the recording.
  *
  * Seeding: once per open (a state latch keyed on the open session), never from the
  * recorder's detailsSeq bumps that our own typing causes.
  */
 
 const DRAG_CLOSE_PX = 110;
+/** Pause after the last keystroke before the typed text is saved to the session. */
+const SAVE_DELAY_MS = 400;
 
 const formatTimer = (seconds: number) => {
   const h = Math.floor(seconds / 3600);
@@ -50,7 +60,9 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
 
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [status, setStatus] = useState<'saved' | 'saving'>('saved');
+  // 'saving' while typed text is not yet in the recorder session; 'failed' when the
+  // session refused it (the save already ended, or the name came after process-meeting).
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [seededFor, setSeededFor] = useState<string | null>(null);
   const seedKey = shown ? sessionId : null;
   if (seedKey !== seededFor) {
@@ -59,23 +71,79 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
       const d = getSessionDetails(seedKey);
       setTitle(d?.title ?? '');
       setNotes(d?.notes ?? '');
-      setStatus('saved');
+      setSaveState('saved');
     }
   }
 
-  // "Saving..." while typing, "Saved" a moment after the last keystroke (each
-  // keystroke is already in localStorage; the label is reassurance, not a gate).
-  useEffect(() => {
-    if (status !== 'saving') return;
-    const t = setTimeout(() => setStatus('saved'), 500);
-    return () => clearTimeout(t);
-  }, [status, title, notes]);
+  // The typed values not yet saved, and the last typed values (handler data, read by
+  // the flush; never by render).
+  const pendingRef = useRef<{ sessionId: string; title?: string; notes?: string } | null>(null);
+  const typedRef = useRef<{ sessionId: string; title?: string; notes?: string } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** Save what is typed to the recorder session now (no-op when nothing is unsaved). */
+  const flush = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const p = pendingRef.current;
+    pendingRef.current = null;
+    if (!p) return;
+    const { sessionId: sid, ...patch } = p;
+    updateDetails(sid, patch);
+    // "Saved" only when the session holds what the boxes show: a name refused after
+    // process-meeting was sent keeps "Not saved" while the box differs.
+    const d = getSessionDetails(sid);
+    const typed = typedRef.current?.sessionId === sid ? typedRef.current : null;
+    const held =
+      !!d &&
+      (typed?.title === undefined || typed.title === d.title) &&
+      (typed?.notes === undefined || typed.notes === d.notes);
+    setSaveState(held ? 'saved' : 'failed');
+  }, []);
 
   const push = (patch: { title?: string; notes?: string }) => {
     if (!sessionId) return;
+    // At once, so a late calendar answer never renames a meeting being named.
     if (patch.title !== undefined) markDetailsEdited(sessionId, 'title');
-    updateDetails(sessionId, patch);
-    setStatus('saving');
+    if (pendingRef.current && pendingRef.current.sessionId !== sessionId) flush();
+    pendingRef.current = { ...(pendingRef.current ?? { sessionId }), ...patch };
+    typedRef.current = { ...(typedRef.current?.sessionId === sessionId ? typedRef.current : { sessionId }), ...patch };
+    setSaveState('saving');
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(flush, SAVE_DELAY_MS);
+  };
+
+  // Stop and the final save flush us first; the page going hidden or away flushes
+  // too (a reload, a tab switch, the phone locking); unmount flushes last.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flush);
+    const unregister = registerDetailsFlusher(flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flush);
+      unregister();
+      flush();
+    };
+  }, [flush]);
+
+  // Closed by anything other than our own close (navigation to /meetings, the
+  // session ending): save before paint.
+  useLayoutEffect(() => {
+    if (shown) return;
+    flush();
+    typedRef.current = null; // the next open seeds from the session again
+  }, [shown, flush]);
+
+  /** Every close path of the sheet (Done, Escape, the dim, drag down) saves first. */
+  const close = (next: boolean) => {
+    if (!next) flush();
+    onOpenChange(next);
   };
 
   const contentRef = useRef<HTMLDivElement>(null);
@@ -102,7 +170,7 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
     const v = d.dy / Math.max(1, performance.now() - d.t);
     if (d.dy > DRAG_CLOSE_PX || (v > 0.6 && d.dy > 30)) {
       el.style.setProperty('--read-drag', `${d.dy}px`);
-      onOpenChange(false);
+      close(false);
       return;
     }
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -119,7 +187,7 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
   const statusWord = saving ? 'Saving the recording' : paused ? 'Paused' : 'Recording';
 
   return (
-    <TouchDialog open={shown} onOpenChange={onOpenChange}>
+    <TouchDialog open={shown} onOpenChange={close}>
       <TouchDialogContent
         ref={contentRef}
         data-testid="meeting-notes-sheet"
@@ -152,7 +220,7 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
             variant="ghost"
             className="ml-auto h-11 px-3 text-primary font-semibold text-base"
             data-testid="meeting-notes-done"
-            onClick={() => onOpenChange(false)}
+            onClick={() => close(false)}
           >
             Done
           </Button>
@@ -182,12 +250,18 @@ export const MeetingNotesSheet = ({ open, onOpenChange }: MeetingNotesSheetProps
               setNotes(e.target.value);
               push({ notes: e.target.value });
             }}
-            className="flex-1 w-full min-h-[160px] resize-none overflow-y-auto overscroll-contain rounded-md border border-input bg-background px-3 py-2.5 text-base leading-relaxed ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            className="flex-1 w-full min-h-[160px] resize-none overflow-y-auto overscroll-contain rounded-md border border-input bg-background px-3 py-3 text-base leading-[1.3] ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             style={isMobile ? undefined : { minHeight: 260 }}
           />
         </label>
-        <p className="text-xs text-muted-foreground text-right" data-testid="meeting-notes-saved" role="status">
-          {status === 'saving' ? 'Saving...' : 'Saved'}
+        {/* "Not saved" keeps the label colour (text-destructive measured 3.8:1 at 12 px); the words say it. */}
+        <p
+          className={`text-xs text-right text-muted-foreground ${saveState === 'failed' ? 'font-semibold' : ''}`}
+          data-testid="meeting-notes-saved"
+          data-state={saveState}
+          role="status"
+        >
+          {saveState === 'saving' ? 'Saving...' : saveState === 'failed' ? 'Not saved' : 'Saved'}
         </p>
       </TouchDialogContent>
     </TouchDialog>

@@ -224,6 +224,13 @@ interface Job {
   nativeWaitReason?: 'network' | 'signin' | null;
   /** Native recorder: process-meeting already started for this job. */
   finalizing?: boolean;
+  /**
+   * process-meeting has been sent: the title and participants are in the row now
+   * (edit them on the meeting page). Notes still land until detailsClosed.
+   */
+  bodySent?: boolean;
+  /** The save ended (row written, failed or skipped): no more details land in this job. */
+  detailsClosed?: boolean;
   /** The user's own notes (meeting notes, 2026-12-12). */
   notes?: string;
   /** Tasks added while recording, linked to the meeting row once it exists. */
@@ -245,6 +252,8 @@ let wakeLock: any = null;
 let wakeGen = 0;
 let currentUserId: string | null = null;
 const jobs = new Set<Job>();
+/** Uploaded web saves between the upload set and the end of process-meeting (notes still land). */
+const finishingJobs = new Set<Job>();
 
 const initial: RecorderSnapshot = {
   phase: 'idle',
@@ -623,9 +632,13 @@ function jobsForSession(sessionId: string): Job[] {
   jobs.forEach((j) => {
     if (j.sessionId === sessionId && !out.includes(j)) out.push(j);
   });
+  // Uploaded and finishing (status read, process-meeting): still open for notes.
+  finishingJobs.forEach((j) => {
+    if (j.sessionId === sessionId && !out.includes(j)) out.push(j);
+  });
   const ns = nativeSaves.get(sessionId);
   if (ns && !out.includes(ns.job)) out.push(ns.job);
-  return out;
+  return out.filter((j) => !j.detailsClosed);
 }
 
 /** Title and participants of a live or saving session, or null when it is gone. */
@@ -643,11 +656,13 @@ export function getSessionDetails(
 }
 
 /**
- * Change the title and/or participants of a session that is recording or still
- * saving. A session id that no longer matches anything is ignored, so a late
+ * Change the title, participants and/or notes of a session that is recording or
+ * still saving. A session id that no longer matches anything is ignored, so a late
  * calendar answer can never land on a different recording. Returns false then.
- * Once process-meeting has been called the row owns the values (edit them on the
- * meeting page).
+ * Once process-meeting has been called the row owns the title and participants
+ * (edit them on the meeting page): a patch carrying them returns false. Notes land
+ * until the meeting row is written (they are written to the row after
+ * process-meeting answers). Returns true only when everything in the patch landed.
  */
 export function updateDetails(
   sessionId: string,
@@ -656,22 +671,49 @@ export function updateDetails(
   const targets = jobsForSession(sessionId);
   if (targets.length === 0) return false;
   const participants = patch.participants?.filter((p) => p.name.trim());
+  const tooLate = targets.some((j) => j.bodySent);
+  const head = tooLate ? undefined : patch.title;
+  const people = tooLate ? undefined : participants;
   for (const j of targets) {
-    if (j.finalizing) continue;
-    if (patch.title !== undefined) j.title = patch.title;
-    if (participants) j.participants = participants;
+    if (head !== undefined) j.title = head;
+    if (people) j.participants = people;
     if (patch.notes !== undefined) j.notes = patch.notes;
   }
   writePersisted({
     sessionId,
-    ...(patch.title !== undefined ? { title: patch.title } : {}),
-    ...(participants ? { participants } : {}),
+    ...(head !== undefined ? { title: head } : {}),
+    ...(people ? { participants: people } : {}),
     ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
   });
   const snapPatch: Partial<RecorderSnapshot> = { detailsSeq: snapshot.detailsSeq + 1 };
-  if (patch.title !== undefined && snapshot.sessionId === sessionId) snapPatch.title = patch.title;
+  if (head !== undefined && snapshot.sessionId === sessionId) snapPatch.title = head;
   setSnapshot(snapPatch);
-  return true;
+  return !(tooLate && (patch.title !== undefined || participants !== undefined));
+}
+
+/**
+ * Unsaved details held by an open editor (the notes sheet types into its own state
+ * and saves here after a short pause, task a51335b0). Anything that READS a
+ * session's details to finish it (Stop, the final save) calls this first, so no
+ * typed character is ever left behind in the editor.
+ */
+const detailsFlushers = new Set<() => void>();
+
+export function registerDetailsFlusher(flush: () => void): () => void {
+  detailsFlushers.add(flush);
+  return () => {
+    detailsFlushers.delete(flush);
+  };
+}
+
+export function flushPendingDetails() {
+  detailsFlushers.forEach((f) => {
+    try {
+      f();
+    } catch (e) {
+      console.error('details flush failed', e);
+    }
+  });
 }
 
 /* ─── notes + tasks added while recording (2026-12-12) ── */
@@ -855,6 +897,7 @@ export function resume() {
 }
 
 export function stop() {
+  flushPendingDetails();
   if (nativeJob) return stopNative();
   const a = active;
   if (!a || !isRecording()) return;
@@ -920,6 +963,9 @@ async function runSaveOwned(job: Job, durationSeconds: number) {
   refreshSaveStats();
   if (job.queue.length > 0) toast.info('Uploading your meeting...', { id: `save-${job.sessionId}` });
   const drained = await drain(job, Infinity);
+  // Text still in the notes sheet's pause: into the job (and its record) before it
+  // leaves `jobs`, also on the halted exit below (the record waits for next time).
+  flushPendingDetails();
   jobs.delete(job);
   job.waiting = false;
   if (!drained || job.halted) {
@@ -928,7 +974,15 @@ async function runSaveOwned(job: Job, durationSeconds: number) {
     return;
   }
   refreshSaveStats();
-  await finalizeSave(job, durationSeconds);
+  // Out of the upload set, still open for notes typed in the sheet until the row
+  // is written (task a51335b0: text typed during the status read and process-meeting).
+  finishingJobs.add(job);
+  try {
+    await finalizeSave(job, durationSeconds);
+  } finally {
+    finishingJobs.delete(job);
+    job.detailsClosed = true;
+  }
 }
 
 /** Everything after the last chunk is uploaded: process-meeting, once. */
@@ -943,6 +997,7 @@ async function finalizeSave(job: Job, durationSeconds: number) {
       .eq('id', job.sessionId)
       .maybeSingle();
     if (row && typeof row.status === 'string' && row.status !== 'recording') {
+      job.detailsClosed = true;
       void discardSessionData(job.sessionId);
       toast.dismiss(`save-${job.sessionId}`);
       toast.info('This meeting was already saved elsewhere.');
@@ -953,6 +1008,10 @@ async function finalizeSave(job: Job, durationSeconds: number) {
     /* unreadable: carry on, the server call below is the authority */
   }
 
+  // Everything typed so far goes in the request; the title and participants are
+  // fixed from here (notes still land until the row is written, below).
+  flushPendingDetails();
+  job.bodySent = true;
   try {
     const { data, error } = await supabase.functions.invoke('focusos-process-meeting', {
       body: {
@@ -970,6 +1029,9 @@ async function finalizeSave(job: Job, durationSeconds: number) {
     });
     if (error) throw error;
 
+    // Notes typed while process-meeting ran: into the job, then no more.
+    flushPendingDetails();
+    job.detailsClosed = true;
     if (data?.id) {
       const meta = readPersistedRecording(job.sessionId);
       onMeetingRowCreated(job.sessionId, data.id, {
@@ -992,6 +1054,11 @@ async function finalizeSave(job: Job, durationSeconds: number) {
     }
   } catch (error) {
     console.error('Process meeting error:', error);
+    // Typed text goes to the record the recovery banner retries from, then no more.
+    if (!job.detailsClosed) {
+      flushPendingDetails();
+      job.detailsClosed = true;
+    }
     // The persisted record stays so the recovery banner can show the real title.
     toast.error('Failed to process meeting. Your recording is saved. Use the recovery banner to retry.');
     leaveSaving(job, { failedSeq: snapshot.failedSeq + 1, failedSessionId: job.sessionId });
@@ -1375,6 +1442,7 @@ function resumeNative() {
 }
 
 function stopNative() {
+  flushPendingDetails();
   const job = nativeJob;
   if (!job || !isRecording()) return;
   const endedAt = Date.now();
