@@ -1,5 +1,6 @@
 import { Toaster as Sonner, toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { ToastReader } from "@/components/ui/toast-reader";
 
 type ToasterProps = React.ComponentProps<typeof Sonner>;
 
@@ -49,6 +50,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   const isMobile = useIsMobile();
 
   return (
+    <>
     <Sonner
       theme="light"
       className={isMobile ? "toaster group fos-toast-slim" : "toaster group"}
@@ -67,6 +69,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       {...props}
     />
+    {/* Phone only in effect: tap a cut-off pill to read the whole message
+        (toast-reader.tsx). One persistent element, closed by default. */}
+    <ToastReader />
+    </>
   );
 };
 

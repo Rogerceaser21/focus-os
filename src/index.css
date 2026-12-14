@@ -769,6 +769,84 @@ html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] [data-close-button
   border: 0;
   color: hsl(var(--foreground));
 }
+/* A pill can be tapped to read the whole message (toast-reader.tsx). iOS
+   Safari only sends a click for a tap on an element it thinks is clickable;
+   cursor: pointer is what makes it so (the listener is delegated). */
+html [data-sonner-toaster].fos-toast-slim [data-sonner-toast] {
+  cursor: pointer;
+}
+
+/* Message reader (toast-reader.tsx): the whole text of a cut-off phone pill
+   in a calm card in the middle of the screen; a tap anywhere closes it.
+   ONE persistent element: closed = see-through and not hit-testable (never
+   visibility:hidden, never unmounted), open/closed is data-state, the motion
+   is a CSS transition (iOS white-flash law). Sits above sonner's toaster
+   (z-index 999999999) so a tap on the pill behind it closes too. No body
+   scroll lock; the card scrolls on its own when the text is very long.
+   Fill is the opaque theme background with the foreground text, so the
+   text keeps 4.5:1 on every wallpaper. */
+.fos-toast-reader {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 24px) 20px calc(env(safe-area-inset-bottom, 0px) + 24px);
+  background: rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  cursor: pointer;
+  transition: opacity 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.fos-toast-reader[data-state='open'] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.fos-toast-reader-card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 70vh;
+  max-height: 70dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 18px 20px;
+  border-radius: 22px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  border: 1px solid var(--gbrd, hsl(var(--border)));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+  font-size: 15px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  transform: scale(0.96);
+  transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.fos-toast-reader[data-state='open'] .fos-toast-reader-card {
+  transform: scale(1);
+}
+.fos-toast-reader-title {
+  margin: 0;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+}
+.fos-toast-reader-description {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 400;
+  color: hsl(var(--foreground));
+}
+@media (prefers-reduced-motion: reduce) {
+  .fos-toast-reader,
+  .fos-toast-reader-card {
+    transition: none;
+  }
+}
 
 /* primary surfaces: translucent fill + real frost */
 .liquid-glass .bg-card,
