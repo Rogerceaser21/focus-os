@@ -64,6 +64,15 @@ export interface SavedMeeting {
 
 export interface RecorderSnapshot {
   phase: RecorderPhase;
+  /**
+   * True from the tap that starts a recording until it is live (or fails): the mic
+   * prompt, the recording-session request and the recorder set-up all happen in
+   * this window (task b9ae34f5). Set synchronously inside start() before anything
+   * is awaited, cleared in the SAME update that sets phase 'recording', and cleared
+   * on every failure. Every Record entry point shows "Starting…" while it is true.
+   * A separate flag, not a phase: phase stays 'idle' (or a background 'saving').
+   */
+  starting: boolean;
   sessionId: string | null;
   title: string;
   /** Wall-clock ms when recording began. */
@@ -239,6 +248,7 @@ const jobs = new Set<Job>();
 
 const initial: RecorderSnapshot = {
   phase: 'idle',
+  starting: false,
   sessionId: null,
   title: '',
   startedAt: 0,
@@ -722,6 +732,7 @@ export async function start(opts: StartOptions): Promise<boolean> {
   }
   if (useNative()) return startNative(opts);
   starting = true;
+  setSnapshot({ starting: true });
   let stream: MediaStream | null = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -796,6 +807,7 @@ export async function start(opts: StartOptions): Promise<boolean> {
 
     setSnapshot({
       phase: 'recording',
+      starting: false,
       sessionId: job.sessionId,
       title: opts.title,
       startedAt,
@@ -817,6 +829,7 @@ export async function start(opts: StartOptions): Promise<boolean> {
     return false;
   } finally {
     starting = false;
+    if (snapshot.starting) setSnapshot({ starting: false });
   }
 }
 
@@ -1244,6 +1257,7 @@ function setNativePending(sessionId: string, n: number) {
 function startNative(opts: StartOptions): Promise<boolean> {
   return (async () => {
     starting = true;
+    setSnapshot({ starting: true });
     let startedSessionId: string | null = null;
     try {
       const { data: sessionData, error: sessionError } = await supabase.functions.invoke(
@@ -1315,6 +1329,7 @@ function startNative(opts: StartOptions): Promise<boolean> {
       });
       setSnapshot({
         phase: 'recording',
+        starting: false,
         sessionId,
         title: opts.title,
         startedAt,
@@ -1340,6 +1355,7 @@ function startNative(opts: StartOptions): Promise<boolean> {
       return false;
     } finally {
       starting = false;
+      if (snapshot.starting) setSnapshot({ starting: false });
     }
   })();
 }
@@ -1706,6 +1722,15 @@ export function useMeetingRecordingActive(): boolean {
   return useSyncExternalStore(
     subscribe,
     () => snapshot.phase === 'recording' || snapshot.phase === 'paused',
+    () => false,
+  );
+}
+
+/** True while a recording is starting (tap -> live): every Record entry point shows "Starting…". */
+export function useMeetingRecordingStarting(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => snapshot.starting,
     () => false,
   );
 }

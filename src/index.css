@@ -2625,3 +2625,48 @@ body.lg-sheet-open {
     animation: none !important;
   }
 }
+
+/* "Starting…" on every Record entry point (task b9ae34f5, src/components/StartingLabel.tsx).
+   Both labels share one grid cell, so the button keeps the width of the longer one
+   (no layout jump). The hidden one is plain text, no layer. The dot pulses its
+   background colour only: a repaint, never a compositing layer born or killed. */
+.lg-startlabel { display: inline-grid; align-items: center; justify-items: center; }
+.lg-startlabel > .lg-startlabel-idle,
+.lg-startlabel > .lg-startlabel-busy { grid-area: 1 / 1; white-space: nowrap; }
+.lg-startlabel > .lg-startlabel-busy { display: inline-flex; align-items: center; gap: 6px; }
+.lg-startlabel[data-state='idle'] > .lg-startlabel-busy,
+.lg-startlabel[data-state='starting'] > .lg-startlabel-idle { visibility: hidden; }
+.lg-startdot {
+  width: 6px; height: 6px; border-radius: 999px; flex: none;
+  background-color: currentColor;
+}
+.lg-startlabel[data-state='starting'] .lg-startdot,
+.lg-startbubble[data-state='starting'] .lg-startdot {
+  animation: lg-start-pulse 1.2s ease-in-out infinite;
+}
+@keyframes lg-start-pulse {
+  0%, 100% { background-color: currentColor; }
+  50% { background-color: transparent; }
+}
+/* FAB: the meeting button is a 44 px icon-only circle, so its "Starting…" sits in a
+   small chip beside it (absolute: the button's own box never changes). */
+.lg-startbubble {
+  position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 6px 10px; border-radius: 999px; pointer-events: none;
+  font-size: 13px; font-weight: 600;
+  background: hsl(var(--card)); color: hsl(var(--card-foreground));
+  border: 1px solid hsl(var(--border));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.lg-startbubble[data-state='idle'] { visibility: hidden; }
+button:has(> .lg-startlabel[data-state='starting']),
+button:has(> .lg-startbubble[data-state='starting']) { cursor: progress; }
+/* Not pressable while starting: no press-down scale either (mirrors .lg-btn:disabled:active). */
+.liquid-glass .lg-btn:has(> .lg-startlabel[data-state='starting']):active { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .lg-startlabel[data-state='starting'] .lg-startdot,
+  .lg-startbubble[data-state='starting'] .lg-startdot {
+    animation: none;
+  }
+}

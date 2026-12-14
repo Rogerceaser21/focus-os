@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Mic, CalendarClock, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { lookupCalendarNow, startQuickRecording, type CalendarNowEvent } from '@/lib/quickRecord';
+import { useMeetingRecordingStarting } from '@/lib/meetingRecorder';
+import { StartingLabel } from '@/components/StartingLabel';
 
 /* One lookup in flight at a time (a remount or a fast visibility flip reuses it). */
 let pending: Promise<CalendarNowEvent | null> | null = null;
@@ -33,6 +35,7 @@ function hhmm(iso: string): string {
 export function HappeningNowCard({ busy, projectId }: { busy: boolean; projectId?: string | null }) {
   const [event, setEvent] = useState<CalendarNowEvent | null>(null);
   const seqRef = useRef(0);
+  const starting = useMeetingRecordingStarting();
 
   useEffect(() => {
     let alive = true;
@@ -79,12 +82,14 @@ export function HappeningNowCard({ busy, projectId }: { busy: boolean; projectId
       <Button
         className="gap-2 shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/90"
         data-testid="happening-now-record"
+        aria-disabled={starting || undefined}
+        aria-busy={starting || undefined}
         onClick={() => {
-          void startQuickRecording({ projectId: projectId ?? null, event: live });
+          if (!starting) void startQuickRecording({ projectId: projectId ?? null, event: live });
         }}
       >
         <Mic className="h-4 w-4" />
-        Record
+        <StartingLabel idle="Record" starting={starting} testId="happening-now-record-label" />
       </Button>
     </div>
   );

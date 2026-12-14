@@ -51,6 +51,7 @@ import {
 } from '@/lib/meetingRecorder';
 import { markDetailsEdited, startQuickRecording } from '@/lib/quickRecord';
 import { HappeningNowCard } from '@/components/HappeningNowCard';
+import { StartingLabel } from '@/components/StartingLabel';
 
 interface Participant {
   name: string;
@@ -862,6 +863,8 @@ const Meetings = () => {
   // the same shared start as Home's Record Meeting (date-time title, calendar fills
   // in). Name, people and notes are edited in the live details card / pencil sheet.
   const handleStartRecording = useCallback(() => {
+    // Not pressable while a start is under way ("Starting…", task b9ae34f5).
+    if (getRecorderSnapshot().starting) return;
     void startQuickRecording({ projectId: projectId || null });
   }, [projectId]);
 
@@ -1052,9 +1055,16 @@ const Meetings = () => {
             )}
           </div>
           {recordingState === 'idle' && (
-            <Button className="gap-2" onClick={handleStartRecording} data-meetings-tour-step="new-meeting">
+            <Button
+              className="gap-2"
+              onClick={handleStartRecording}
+              data-meetings-tour-step="new-meeting"
+              data-testid="meetings-new-meeting"
+              aria-disabled={recSnap.starting || undefined}
+              aria-busy={recSnap.starting || undefined}
+            >
               <Plus className="h-4 w-4" />
-              New Meeting
+              <StartingLabel idle="New Meeting" starting={recSnap.starting} testId="meetings-new-meeting-label" />
             </Button>
           )}
         </div>
@@ -1313,9 +1323,15 @@ const Meetings = () => {
             <p className="text-muted-foreground text-sm mb-6">
               Record a meeting to get AI-powered transcription, summaries, and action items.
             </p>
-            <Button className="gap-2" onClick={handleStartRecording}>
+            <Button
+              className="gap-2"
+              onClick={handleStartRecording}
+              data-testid="meetings-first-meeting"
+              aria-disabled={recSnap.starting || undefined}
+              aria-busy={recSnap.starting || undefined}
+            >
               <Mic className="h-4 w-4" />
-              Record Your First Meeting
+              <StartingLabel idle="Record Your First Meeting" starting={recSnap.starting} />
             </Button>
           </div>
         ) : (

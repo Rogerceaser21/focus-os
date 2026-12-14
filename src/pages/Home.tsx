@@ -32,7 +32,8 @@ import BottomNav from '@/components/BottomNav';
 import { ProjectsDrawerHost } from '@/components/ProjectsDrawerHost';
 import { HomeTour } from '@/components/HomeTour';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
-import { useMeetingRecordingActive, isRecording as isMeetingRecording, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
+import { useMeetingRecordingActive, useMeetingRecordingStarting, isRecording as isMeetingRecording, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
+import { StartingLabel } from '@/components/StartingLabel';
 import { startQuickRecording } from '@/lib/quickRecord';
 import { useBrainDumpLive, type BrainDumpTask, type ProjectInfo } from '@/hooks/useBrainDumpLive';
 import { BrainDumpDebugOverlay } from '@/components/BrainDumpDebugOverlay';
@@ -311,6 +312,8 @@ const Home = () => {
   const actionsRef = useRef<HTMLDivElement>(null);
   const orbRef = useRef<HTMLButtonElement>(null);
   const meetingRecording = useMeetingRecordingActive();
+  // A Record Meeting tap is starting (mic prompt, session request): "Starting…" (task b9ae34f5).
+  const meetingStarting = useMeetingRecordingStarting();
   const coreRef = useRef<HTMLDivElement>(null);
   const pulseRef = useRef<gsap.core.Tween | null>(null);
 
@@ -1334,11 +1337,13 @@ const Home = () => {
               <button
               data-home-tour-step="record-meeting"
               data-testid="home-record-meeting"
-              onClick={() => { void startQuickRecording(); }}
+              onClick={() => { if (!meetingStarting) void startQuickRecording(); }}
+              aria-disabled={meetingStarting || undefined}
+              aria-busy={meetingStarting || undefined}
               className="lg-btn"
               style={{ padding: '11px 22px', fontSize: 14 }}>
                 <Video size={16} />
-                <span>Record Meeting</span>
+                <StartingLabel idle="Record Meeting" starting={meetingStarting} testId="home-record-meeting-label" />
               </button>
               <button
               onClick={() => setTourOpen(true)}

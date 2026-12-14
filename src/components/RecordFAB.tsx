@@ -1,8 +1,9 @@
 import React, { useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useMeetingRecordingActive, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
+import { useMeetingRecordingActive, useMeetingRecordingStarting, getSnapshot as getRecorderSnapshot, MEETING_MIC_HINT } from '@/lib/meetingRecorder';
 import { startQuickRecording } from '@/lib/quickRecord';
+import { STARTING_TEXT } from '@/components/StartingLabel';
 
 interface RecordFABProps {
   onBrainDump?: () => void;
@@ -17,6 +18,8 @@ const DOUBLE_TAP_DELAY = 300;
 const RecordFAB: React.FC<RecordFABProps> = ({ onBrainDump, onMeeting, compact = false }) => {
   const [fabExpanded, setFabExpanded] = useState(false);
   const meetingRecording = useMeetingRecordingActive();
+  // A recording is starting (task b9ae34f5): the meeting button shows "Starting…" beside it.
+  const meetingStarting = useMeetingRecordingStarting();
   const navigate = useNavigate();
   const lastTapRef = useRef(0);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,9 +46,10 @@ const RecordFAB: React.FC<RecordFABProps> = ({ onBrainDump, onMeeting, compact =
       return;
     }
 
-    // Wait to see if a second tap comes
+    // Wait to see if a second tap comes. While a start is under way the open
+    // menu stays open, so its "Starting…" chip stays in view (task b9ae34f5).
     tapTimerRef.current = setTimeout(() => {
-      setFabExpanded(prev => !prev);
+      setFabExpanded(prev => (prev && getRecorderSnapshot().starting ? prev : !prev));
     }, DOUBLE_TAP_DELAY);
   }, [navigate, compact]);
 
@@ -59,7 +63,14 @@ const RecordFAB: React.FC<RecordFABProps> = ({ onBrainDump, onMeeting, compact =
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-[99] bg-black/20"
-            onClick={() => setFabExpanded(false)}
+            onClick={() => {
+              // A tap outside does not close the menu while a start is under way:
+              // the "Starting…" chip beside the meeting button is the only sign on
+              // this page that the start is pending (task b9ae34f5). The menu closes
+              // by itself once the start settles; after that a tap outside closes it.
+              if (getRecorderSnapshot().starting) return;
+              setFabExpanded(false);
+            }}
           />
         )}
       </AnimatePresence>
@@ -123,20 +134,40 @@ const RecordFAB: React.FC<RecordFABProps> = ({ onBrainDump, onMeeting, compact =
               transition={{ type: 'spring', duration: 0.45, bounce: 0.25, delay: 0.05 }}
               className="absolute bottom-[6px] right-[6px] w-[44px] h-[44px] rounded-full bg-card border-2 border-border shadow-lg flex items-center justify-center hover:scale-110 transition-transform"
               onClick={() => {
-                setFabExpanded(false);
+                // Not pressable while a start is under way.
+                if (meetingStarting) return;
                 if (onMeeting) {
+                  setFabExpanded(false);
                   onMeeting();
                 } else if (meetingRecording) {
                   // Already recording: open it (name and people are editable there).
+                  setFabExpanded(false);
                   navigate('/meetings');
                 } else {
                   // One tap = recording (task c905d632): no form, stay on this page.
-                  void startQuickRecording();
+                  // The menu stays open until the start settles, so the "Starting…"
+                  // chip beside this button stays in view (task b9ae34f5); then it
+                  // closes, live or failed (the failure message is the recorder's toast).
+                  // A tap refused because another start is still running leaves it open.
+                  void startQuickRecording().finally(() => {
+                    if (!getRecorderSnapshot().starting) setFabExpanded(false);
+                  });
                 }
               }}
               data-testid="fab-record-meeting"
-              aria-label="Record meeting"
+              aria-label={meetingStarting ? STARTING_TEXT : 'Record meeting'}
+              aria-disabled={meetingStarting || undefined}
+              aria-busy={meetingStarting || undefined}
             >
+              <span
+                className="lg-startbubble"
+                data-state={meetingStarting ? 'starting' : 'idle'}
+                data-testid="fab-record-meeting-label"
+                aria-hidden
+              >
+                <span className="lg-startdot" aria-hidden />
+                {STARTING_TEXT}
+              </span>
               <svg viewBox="0 0 24 24" className="w-5 h-5 text-primary" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
                 <circle cx="9" cy="7" r="4" />
