@@ -62,6 +62,8 @@ import { ShareStatusPopover } from '@/components/ShareStatusPopover';
 import { InviteProjectMemberDialog } from '@/components/InviteProjectMemberDialog';
 import { ProjectMembersBar } from '@/components/ProjectMembersBar';
 import { addDays } from 'date-fns';
+import { localMidnight, shiftDay, isDueOnDay, isBringableTask, todayListTitle } from '@/lib/todayDay';
+import { TodayDayStepper } from '@/components/TodayDayStepper';
 import RecordFAB from '@/components/RecordFAB';
 import {
   fetchAllTasks as fetchAllTasksShared,
@@ -220,6 +222,10 @@ const Index = () => {
   const [viewMode, setViewMode] = useState<'list' | 'grid' | 'gantt' | 'time-tracking'>('grid');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedSpecialList, setSelectedSpecialList] = useState<'unassigned' | 'today' | 'past-due' | null>(null);
+  // Today list day stepper (14 Dec 2026): the local midnight (epoch ms) of the day the
+  // Today list shows, or null for today itself. Never in the URL, so a reload is today.
+  const [todayPickDay, setTodayPickDay] = useState<number | null>(null);
+  const [bringBusy, setBringBusy] = useState(false);
   const [projectRefreshTrigger, setProjectRefreshTrigger] = useState(0);
   // O7 (2026-08-26): bumped after a share/assign event so the drawer's own
   // Shared Items section (ProjectSidebar's sharedItems state) refetches live,
@@ -2083,6 +2089,104 @@ https://www.skyscanner.com`,
       fetchTasks();
     }
   };
+  // ---- Bulk due-date write: "Bring N open tasks to today" and its Undo (14 Dec 2026). ----
+  // Writes ONLY the due_date column, one PATCH per row in parallel. A row counts as saved
+  // only when the server hands it back (a 200 with no row means it was refused), so a
+  // toast never claims a row that did not save. Rows that failed go back on screen to
+  // `rollback` and the list is re-read from the server.
+  const writeDueDates = async (
+    values: Map<string, string | null>,
+    rollback: Map<string, string | null>,
+  ): Promise<{ saved: string[]; failed: string[] }> => {
+    const toDate = (v: string | null | undefined) => (v ? new Date(v) : undefined);
+    setAllTasks(prev => prev.map(t => values.has(t.id) ? { ...t, dueDate: toDate(values.get(t.id)) } : t));
+    const ids = [...values.keys()];
+    const ok = await Promise.all(ids.map(async (id) => {
+      try {
+        const { data, error } = await (supabase as any)
+          .from('focusos_tasks')
+          .update({ due_date: values.get(id) ?? null })
+          .eq('id', id)
+          .select('id');
+        return !error && Array.isArray(data) && data.length === 1;
+      } catch {
+        return false;
+      }
+    }));
+    const saved = ids.filter((_, i) => ok[i]);
+    const failed = ids.filter((_, i) => !ok[i]);
+    // Keep the shared open-task cache in step (a remount after a dock trip reads it warm).
+    // Only rows the server took; a cache with no data is never fabricated.
+    if (saved.length && user?.id) {
+      const savedSet = new Set(saved);
+      queryClient.setQueryData(appDataKeys.tasks(user.id), (prev: any[] | undefined) => prev
+        ? prev.map((r: any) => savedSet.has(r.id) ? { ...r, due_date: values.get(r.id) ?? null } : r)
+        : prev);
+    }
+    if (failed.length) {
+      const failedSet = new Set(failed);
+      setAllTasks(prev => prev.map(t => failedSet.has(t.id) && rollback.has(t.id) ? { ...t, dueDate: toDate(rollback.get(t.id)) } : t));
+      fetchTasks();
+    }
+    return { saved, failed };
+  };
+
+  const tasksWord = (n: number) => `${n} task${n === 1 ? '' : 's'}`;
+
+  const undoBringToToday = async (ids: string[], oldRaw: Map<string, string | null>, movedTo: string) => {
+    const values = new Map(ids.map(id => [id, oldRaw.get(id) ?? null] as [string, string | null]));
+    const back = new Map(ids.map(id => [id, movedTo] as [string, string | null]));
+    const { saved, failed } = await writeDueDates(values, back);
+    if (failed.length) {
+      toast.error(`Undo: ${failed.length} not moved back.`, { id: 'today-bring-undone', duration: 6000 });
+    } else {
+      // Its own id: sonner is still removing the Undo toast (an action click dismisses it), and
+      // a toast that reuses that id would fade out with it.
+      toast(`Moved ${tasksWord(saved.length)} back`, { id: 'today-bring-undone', duration: 3000 });
+    }
+  };
+
+  const handleBringToToday = async () => {
+    if (bringBusy) return;
+    // The SAME list the button counts (bringTasks, one predicate: isBringableTask).
+    const ids = bringTasks.map(t => t.id);
+    if (!ids.length) return;
+    setBringBusy(true);
+    try {
+      // The exact stored values, read fresh: Undo writes back each row's own string, never a
+      // date rebuilt from the screen.
+      let rows: Array<{ id: string; due_date: string | null }> | null = null;
+      try {
+        const { data, error } = await (supabase as any).from('focusos_tasks').select('id, due_date').in('id', ids);
+        if (!error && Array.isArray(data)) rows = data;
+      } catch { /* rows stays null */ }
+      if (!rows) {
+        toast.error("Couldn't move the tasks. Nothing was changed.", { duration: 6000 });
+        return;
+      }
+      const oldRaw = new Map<string, string | null>(rows.map(r => [r.id, r.due_date ?? null]));
+      const moveIds = ids.filter(id => oldRaw.has(id));
+      const target = new Date();
+      target.setHours(0, 0, 0, 0);
+      const targetIso = target.toISOString();
+      const { saved, failed } = await writeDueDates(new Map(moveIds.map(id => [id, targetIso] as [string, string | null])), oldRaw);
+      const notSaved = failed.length + (ids.length - moveIds.length);
+      if (saved.length === 0) {
+        toast.error("Couldn't move the tasks. Nothing was changed.", { duration: 6000 });
+        return;
+      }
+      const undo = { label: 'Undo', onClick: () => { void undoBringToToday(saved, oldRaw, targetIso); } };
+      if (notSaved) {
+        // Short on purpose: the phone toast is one line.
+        toast.error(`Moved ${saved.length} of ${ids.length}. ${notSaved} not saved.`, { id: 'today-bring-undo', duration: 6000, action: undo });
+      } else {
+        toast(`Moved ${tasksWord(saved.length)} to today`, { id: 'today-bring-undo', duration: 6000, action: undo });
+      }
+    } finally {
+      setBringBusy(false);
+    }
+  };
+
   const handleTaskClick = (taskId: string) => {
     setExpandedTaskIds(prev => {
       if (prev.has(taskId) && prev.size === 1) {
@@ -2798,6 +2902,43 @@ https://www.skyscanner.com`,
     [activeProjectIdSet],
   );
 
+  // ---- Today list day stepper (14 Dec 2026). Derived DURING RENDER. The picked day only
+  // lives while the Today list is shown in List or Grid: leaving the list (another list, a
+  // project, Gantt, Time) drops it back to today through a during-render STATE latch (the
+  // React "adjust state while rendering" pattern), never a post-paint effect. ----
+  const todayStepperContext = selectedSpecialList === 'today' && !selectedProjectId
+    && (viewMode === 'list' || viewMode === 'grid');
+  if (!todayStepperContext && todayPickDay !== null) setTodayPickDay(null);
+  const todayMs = localMidnight();
+  const todayListDay = todayStepperContext && todayPickDay !== null ? todayPickDay : todayMs;
+  const todayListIsToday = todayListDay === todayMs;
+  const todayListIsPast = todayListDay < todayMs;
+  const stepTodayList = (n: number) => {
+    const next = shiftDay(todayListDay, n);
+    setTodayPickDay(next === localMidnight() ? null : next);
+  };
+  // Bring: the day's open tasks that are the user's OWN. Count and write both read this
+  // list, built by the one predicate isBringableTask. Only ever non-empty on a past day.
+  const bringTasks = todayStepperContext && todayListIsPast
+    ? allTasks.filter(t => isBringableTask(t, todayListDay, projects, user?.id, isTaskProjectActive))
+    : [];
+  // The stepper itself: Today list, List or Grid, not while a search runs (the list then
+  // shows search results, not a day).
+  const showTodayStepper = todayStepperContext && searchQuery.trim().length === 0;
+  const renderTodayStepper = (variant: 'desktop' | 'phone') => (
+    <TodayDayStepper
+      variant={variant}
+      dayMs={todayListDay}
+      isToday={todayListIsToday}
+      isPast={todayListIsPast}
+      bringCount={bringTasks.length}
+      bringBusy={bringBusy}
+      onStep={stepTodayList}
+      onToday={() => setTodayPickDay(null)}
+      onBring={() => { void handleBringToToday(); }}
+    />
+  );
+
   const filteredTasks = useMemo(() => {
     // If searching, fuzzy search across ALL tasks (ignore project filter)
     if (searchQuery.trim().length > 0) {
@@ -2817,13 +2958,10 @@ https://www.skyscanner.com`,
       } else if (selectedSpecialList === 'unassigned') {
         return !task.projectId;
       } else if (selectedSpecialList === 'today') {
+        // Same local-day rule as always; the day is the stepper's (today unless picked).
         if (!task.dueDate) return false;
         if (!isTaskProjectActive(task)) return false;
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const taskDueDate = new Date(task.dueDate);
-        taskDueDate.setHours(0, 0, 0, 0);
-        return taskDueDate.getTime() === today.getTime();
+        return isDueOnDay(task, todayListDay);
       } else if (selectedSpecialList === 'past-due') {
         if (!task.dueDate) return false;
         if (!isTaskProjectActive(task)) return false;
@@ -2835,7 +2973,7 @@ https://www.skyscanner.com`,
       }
       return true;
     });
-  }, [searchQuery, fuse, allTasks, selectedProjectId, selectedSpecialList, isTaskProjectActive, isTaskInSelectedScope]);
+  }, [searchQuery, fuse, allTasks, selectedProjectId, selectedSpecialList, isTaskProjectActive, isTaskInSelectedScope, todayListDay]);
 
   // Priority order for sorting
   const priorityOrder = {
@@ -2864,7 +3002,7 @@ https://www.skyscanner.com`,
   // The key is the list's identity; any change of it is a switch, never an arrival.
   const arrivalReady = initialLoadComplete && fullDataLoaded && !loadFailed;
   const arrivalFor = (tab: 'all' | 'todo' | 'in-progress') => arrivalReady && activeTab === tab
-    ? { key: `${selectedProjectId ?? ''}|${selectedSpecialList ?? ''}|${searchQuery}|${tab}|${viewMode}|${globalCardView}`, bulkRef: bulkTasksRef }
+    ? { key: `${selectedProjectId ?? ''}|${selectedSpecialList ?? ''}|${todayListDay}|${searchQuery}|${tab}|${viewMode}|${globalCardView}`, bulkRef: bulkTasksRef }
     : undefined;
 
   // ---- Mobile one-bar derived values. All computed DURING render from the same
@@ -2910,7 +3048,11 @@ https://www.skyscanner.com`,
   const onebarAssignedByEmail = onebarIsCollaborator ? allTasks.find(t => t.projectId === selectedProjectId)?.assignedToEmail : null;
   // Context title: project name (in its colour) / special-list label / the
   // all-tasks label the app already uses for the nothing-selected state.
-  const onebarTitle = onebarProject ? onebarProject.name : onebarSpecial ? onebarSpecial.label : 'All Tasks';
+  const onebarTitle = onebarProject
+    ? onebarProject.name
+    : onebarSpecial
+      ? (selectedSpecialList === 'today' ? todayListTitle(todayListDay, todayMs, onebarSpecial.label) : onebarSpecial.label)
+      : 'All Tasks';
   const OnebarIcon = onebarSpecial?.Icon;
 
   // O9 (2026-08-26): the desktop bar's secondary actions fold into the More
@@ -3464,6 +3606,11 @@ https://www.skyscanner.com`,
               </>
             )}
           </div>
+          {/* Today list day stepper, phone: its own slim row under the one-bar (the title chip
+              keeps opening its context sheet). Same render-time values as the desktop banner. */}
+          {showTodayStepper && !onebarSearchOpen && (
+            <div className="lg:hidden shrink-0">{renderTodayStepper('phone')}</div>
+          )}
           {/* A2: "Unsaved draft (n)" under the one-bar, right-aligned under + Add (the bar has no room
               for it beside the title). Renders nothing, not even its line, when there is no draft. */}
           <UnsavedDraftsButton variant="onebar" projects={orderedProjects} onRestore={handleRestoreDraft} />
@@ -3763,11 +3910,12 @@ https://www.skyscanner.com`,
                 return (
                   <div className="hidden lg:block w-full shrink-0 lg-projbar">
                     <div className="flex items-center justify-between gap-1 sm:gap-2 px-2 sm:px-3 py-2">
-                      <div className="flex items-center gap-2 flex-1">
+                      <div className="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
                         <SpecialIcon className={`h-5 w-5 ${cfg.color}`} />
-                        <span className={`font-semibold text-base ${cfg.color}`}>
-                          {cfg.label}
+                        <span className={`font-semibold text-base ${cfg.color}`} data-testid="special-banner-label">
+                          {selectedSpecialList === 'today' ? todayListTitle(todayListDay, todayMs, cfg.label) : cfg.label}
                         </span>
+                        {selectedSpecialList === 'today' && showTodayStepper && renderTodayStepper('desktop')}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -3914,6 +4062,20 @@ https://www.skyscanner.com`,
 
               {renderProjectBar()}
 
+              {/* Grid had no special-list banner; the Today list gets one here for its day
+                  stepper only (label + stepper, desktop only, phone uses its own row). */}
+              {selectedSpecialList === 'today' && showTodayStepper && (
+                <div className="hidden lg:block w-full shrink-0 lg-projbar" data-testid="grid-today-banner">
+                  <div className="flex items-center gap-2 px-2 sm:px-3 py-2 min-w-0 flex-wrap">
+                    <Calendar className={`h-5 w-5 ${SPECIAL_LIST_CFG.today.color}`} />
+                    <span className={`font-semibold text-base ${SPECIAL_LIST_CFG.today.color}`} data-testid="special-banner-label">
+                      {todayListTitle(todayListDay, todayMs, SPECIAL_LIST_CFG.today.label)}
+                    </span>
+                    {renderTodayStepper('desktop')}
+                  </div>
+                </div>
+              )}
+
               <TabsContent value="all" className="grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 content-start flex-initial min-h-0 lg-content">
                 {sortedTasks.filter(t => t.status !== 'completed').map(task => <TaskCard key={task.id} task={task} onUpdate={handleUpdateTask} onEditTask={openEditTask} onViewTask={openReadView} onAssignTask={handleAssignTask} onRequestChanges={handleRequestChanges} onDismissChangeRequest={handleDismissChangeRequest} onDeleteTask={handleDeleteTask} projects={projects} scopeLabel={scopeLabelFor(task)} />)}
               </TabsContent>
@@ -3994,6 +4156,7 @@ https://www.skyscanner.com`,
                   onAddTask={handleAddTask}
                   selectedProjectId={selectedProjectId}
                   selectedSpecialList={selectedSpecialList}
+                  todayListDay={todayListDay}
                   projects={orderedProjects}
                   showTrigger={false}
                   desktopDocked
@@ -4058,6 +4221,7 @@ https://www.skyscanner.com`,
           onAddTask={handleAddTask}
           selectedProjectId={selectedProjectId}
           selectedSpecialList={selectedSpecialList}
+          todayListDay={todayListDay}
           projects={orderedProjects}
           showTrigger={false}
         />

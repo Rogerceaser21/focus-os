@@ -85,6 +85,12 @@ interface AddTaskDialogProps {
    * what the panel shows and a remount (size change across 768 px) never fills the declined draft.
    */
   onRestoreDeclined?: (held: { nonce: number; draft: DraftItem } | null) => void;
+  /**
+   * The Today list's shown day (local midnight, epoch ms) when its day stepper is on another
+   * day. With selectedSpecialList 'today' a new task's due date defaults to this day instead
+   * of today. Omitted = today.
+   */
+  todayListDay?: number;
 }
 
 export const AddTaskDialog = ({
@@ -97,6 +103,7 @@ export const AddTaskDialog = ({
   showTrigger = true,
   desktopDocked = false,
   meetingId,
+  todayListDay,
   restoreRequest,
   onRestoreDeclined,
 }: AddTaskDialogProps) => {
@@ -110,6 +117,9 @@ export const AddTaskDialog = ({
   const [startDate, setStartDate] = useState<Date>();
   const [endDate, setEndDate] = useState<Date>();
   const [dueDate, setDueDate] = useState<Date>();
+  // True while dueDate holds the Today list's automatic default (not a date the person picked):
+  // such a date follows the shown day at every opening; a picked one is kept (ruling 10 Dec).
+  const [dueDateAuto, setDueDateAuto] = useState(false);
   const [images, setImages] = useState<string[]>([]);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
@@ -172,6 +182,7 @@ export const AddTaskDialog = ({
     setStartDate(undefined);
     setEndDate(undefined);
     setDueDate(undefined);
+    setDueDateAuto(false);
     setImages([]);
   };
 
@@ -189,12 +200,21 @@ export const AddTaskDialog = ({
     setStartDate(f.startDate);
     setEndDate(f.endDate);
     setDueDate(f.dueDate);
+    setDueDateAuto(false);
     setImages([]);
     setProjectId(f.projectId && projects.some((p) => p.id === f.projectId) ? f.projectId : undefined);
     setRestoredMeetingId(f.meetingId);
     setRestoredOpening(true);
     setHeldRestore(req);
     setDraftId(d.id);
+  };
+
+  // The automatic due date (local midnight): the Today list's shown day (its day stepper) while
+  // the Today list is open, else today. A stepped day never leaves the Today list.
+  const autoDueDay = () => {
+    const day = selectedSpecialList === 'today' && todayListDay !== undefined ? new Date(todayListDay) : new Date();
+    day.setHours(0, 0, 0, 0);
+    return day;
   };
 
   // Opening and closing, and a Restore that arrives while open: derived during render (state
@@ -214,6 +234,14 @@ export const AddTaskDialog = ({
       // priority or dates never carry into a new task). Otherwise exactly as before A2: a priority or
       // date set with no text is still there (6063ab9; ruling 10 Dec). Text is always empty here.
       if (restoredOpening) resetFields();
+      // An automatic Today due date left from an earlier opening moves to the day shown now,
+      // before the first paint (a picked date is kept; the effect below fills an empty one).
+      // Outside the Today list it goes back to today (as on 1fe974c): a stepped day never
+      // leaves the Today list.
+      else if (dueDateAuto) {
+        const day = autoDueDay();
+        if (!dueDate || dueDate.getTime() !== day.getTime()) setDueDate(day);
+      }
       setDraftId(crypto.randomUUID());
       setRestoredOpening(false);
       setRestoredMeetingId(null);
@@ -267,12 +295,19 @@ export const AddTaskDialog = ({
   }, [open, isMobile]);
 
   useEffect(() => {
-    if (open && !restoredOpening && selectedSpecialList === 'today' && !dueDate) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      setDueDate(today);
+    // Fill an empty due date, or move an automatic one to the day shown now (a Cancel then a step
+    // of the day stepper, or a new day); a date the person picked is never touched.
+    if (open && !restoredOpening && !pending && selectedSpecialList === 'today' && (!dueDate || dueDateAuto)) {
+      const day = autoDueDay();
+      if (!dueDate || dueDate.getTime() !== day.getTime()) setDueDate(day);
+      if (!dueDateAuto) setDueDateAuto(true);
+    } else if (open && !restoredOpening && !pending && selectedSpecialList !== 'today' && dueDate && dueDateAuto) {
+      // The panel left the Today list while open: an automatic date goes back to today (never a
+      // stepped day outside the Today list; on 1fe974c it was always today here).
+      const day = autoDueDay();
+      if (dueDate.getTime() !== day.getTime()) setDueDate(day);
     }
-  }, [open, restoredOpening, selectedSpecialList, dueDate]);
+  }, [open, restoredOpening, pending, selectedSpecialList, dueDate, dueDateAuto, todayListDay]);
 
   // Auto-focus the Title field when the dialog/side panel opens.
   useEffect(() => {
@@ -725,7 +760,7 @@ export const AddTaskDialog = ({
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-auto p-0">
-              <Calendar mode="single" selected={dueDate} onSelect={setDueDate} />
+              <Calendar mode="single" selected={dueDate} onSelect={(d) => { setDueDate(d); setDueDateAuto(false); }} />
             </PopoverContent>
           </Popover>
         </div>

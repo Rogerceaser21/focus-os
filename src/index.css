@@ -1427,6 +1427,66 @@ html.shell.liquid-glass .lg-hero-col {
    (a token with baked alpha would be invalid CSS; see the shadcn token gotcha) */
 .liquid-glass .lg-onebar-row-danger { color: #e5484d; }
 
+/* ---------------------------------------------------------------------------
+   TODAY DAY STEPPER (.lg-daystep, 14 Dec 2026): "‹ Sun 13 Dec ›" + a "Today" chip
+   + on a past day "Bring N open tasks to today". Desktop: inline in the Today
+   banner. Phone: its own slim glass row under .lg-onebar, arrows 44x44 (the
+   one-bar's target size). Text is --t1 everywhere (4.5:1 in every theme); no
+   animation on any part, the chip and the button just appear.
+   -------------------------------------------------------------------------- */
+/* wraps: in a narrow banner (docked pane open) Bring drops to its own line, never over the day */
+.lg-daystep { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.lg-daystep-main { display: flex; align-items: center; gap: 2px; flex: none; }
+.lg-daystep-arrow {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 32px; height: 32px; border-radius: 999px; cursor: pointer;
+  background: transparent; border: none;
+  color: var(--t1, hsl(var(--foreground)));
+}
+.lg-daystep-day {
+  min-width: 92px; text-align: center; white-space: nowrap;
+  font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--t1, hsl(var(--foreground)));
+}
+.lg-daystep-chip,
+.lg-daystep-bring {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; cursor: pointer;
+  height: 30px; padding: 0 12px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--gbrd, hsl(var(--border)));
+  background: var(--chip, hsl(var(--muted)));
+  color: var(--t1, hsl(var(--foreground)));
+  font-size: 12.5px; font-weight: 600;
+}
+.lg-daystep-chip { margin-left: 6px; }
+.lg-daystep-bring:disabled { cursor: default; }
+.lg-daystep-arrow, .lg-daystep-chip, .lg-daystep-bring {
+  transition-property: background-color, transform;
+  transition-duration: var(--dur-micro, 120ms);
+  transition-timing-function: var(--ease-out-strong, ease-out);
+}
+.lg-daystep-arrow:active, .lg-daystep-chip:active, .lg-daystep-bring:active:not(:disabled) { transform: scale(0.96); }
+@media (hover: hover) {
+  .lg-daystep-arrow:hover { background: var(--chip, hsl(var(--muted))); }
+}
+.lg-daystep-arrow:focus-visible, .lg-daystep-chip:focus-visible, .lg-daystep-bring:focus-visible {
+  outline: 2px solid hsl(var(--ring)); outline-offset: 2px;
+}
+/* phone row: same glass recipe as .lg-onebar, wraps Bring onto its own line */
+.lg-daystep-phone {
+  flex-wrap: wrap; row-gap: 4px; column-gap: 6px;
+  padding: 3px 5px; border-radius: 26px;
+}
+.liquid-glass .lg-daystep-phone {
+  background: var(--gbg);
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  border: 1px solid var(--gbrd);
+  box-shadow: var(--gshadow);
+}
+.lg-daystep-phone .lg-daystep-arrow { width: 44px; height: 44px; }
+.lg-daystep-phone .lg-daystep-chip { height: 36px; }
+.lg-daystep-phone .lg-daystep-bring { height: 36px; margin: 0 0 4px 6px; }
+
 /* pill buttons (mock .pw-btn / .pw-iconbtn) */
 .liquid-glass .lg-btn {
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
