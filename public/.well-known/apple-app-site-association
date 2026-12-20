@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["3V9TZC8UU4.tech.focusos.FocusOSShell"],
+        "components": [
+          { "/": "/home", "comment": "Home Screen widget: Start meeting, Add task" },
+          { "/": "/app", "comment": "Task list" }
+        ]
+      }
+    ]
+  }
+}

@@ -845,16 +845,35 @@ const Home = () => {
   // Deliberately NO effect cleanup: stripping the param re-runs the effect and
   // a cleanup would kill the pending timer before it ever fires. The ref guards
   // strict-mode double-invoke and re-runs instead.
+  // The latch re-arms once the param is gone, so a second deep link into an
+  // already-mounted Home (the iOS app's widget links) starts again.
   const autoStartRef = useRef(false);
   useEffect(() => {
+    if (searchParams.get('braindump') !== '1') { autoStartRef.current = false; return; }
     if (!user || autoStartRef.current) return;
-    if (searchParams.get('braindump') !== '1') return;
     autoStartRef.current = true;
     setTimeout(() => {
       const next = new URLSearchParams(window.location.search);
       next.delete('braindump');
       setSearchParams(next, { replace: true });
       handleOrbTap();
+    }, 500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, searchParams]);
+
+  // ?record=1 (the Home Screen widget's "Start meeting") starts a meeting
+  // recording, the same call as the Record Meeting button. Same latch shape as
+  // ?braindump=1 above. startQuickRecording itself refuses a second session.
+  const recordStartRef = useRef(false);
+  useEffect(() => {
+    if (searchParams.get('record') !== '1') { recordStartRef.current = false; return; }
+    if (!user || recordStartRef.current) return;
+    recordStartRef.current = true;
+    setTimeout(() => {
+      const next = new URLSearchParams(window.location.search);
+      next.delete('record');
+      setSearchParams(next, { replace: true });
+      void startQuickRecording();
     }, 500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, searchParams]);

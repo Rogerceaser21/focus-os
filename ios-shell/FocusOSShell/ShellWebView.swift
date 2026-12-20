@@ -8,6 +8,25 @@ final class ShellModel: ObservableObject {
     @Published var loadError: String?
     weak var webView: WKWebView?
 
+    /// A link that arrived before the web view existed (cold start from a widget).
+    var pendingURL: URL?
+
+    /// Open a universal link (https://focusos.tech/home?record=1) in the app.
+    func open(link: URL) {
+        guard let base = ShellConfig.startURL,
+              let target = ShellLinks.target(for: link, base: base) else { return }
+        guard let webView else { pendingURL = target; return }
+        loadError = nil
+        if let js = ShellLinks.inPageNavigation(to: target, current: webView.url, base: base),
+           !webView.isLoading {
+            webView.evaluateJavaScript(js) { _, error in
+                if error != nil { webView.load(URLRequest(url: target)) }
+            }
+        } else {
+            webView.load(URLRequest(url: target, cachePolicy: .reloadRevalidatingCacheData))
+        }
+    }
+
     func retry() {
         loadError = nil
         if let url = ShellConfig.startURL {
@@ -193,7 +212,9 @@ struct ShellWebView: UIViewRepresentable {
 
         model.webView = webView
 
-        if let url = ShellConfig.startURL {
+        // A widget link that started the app goes straight to its page.
+        if let url = model.pendingURL ?? ShellConfig.startURL {
+            model.pendingURL = nil
             webView.load(URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData))
         }
         return webView

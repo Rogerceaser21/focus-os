@@ -21,6 +21,19 @@ struct ContentView: View {
         ShellWebView(model: model)
             .ignoresSafeArea() // edge-to-edge: the web app owns the safe areas via env()
             .statusBarHidden(false)
+            // Universal links from focusos.tech (the Claude Home Screen widget).
+            .onOpenURL { url in model.open(link: url) }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL { model.open(link: url) }
+            }
+            #if DEBUG
+            // Test rig only: `-FOSOpenLink <url>` acts as if iOS handed over that link.
+            .onAppear {
+                if let raw = UserDefaults.standard.string(forKey: "FOSOpenLink"), let url = URL(string: raw) {
+                    model.open(link: url)
+                }
+            }
+            #endif
             .overlay(alignment: .center) {
                 if let error = model.loadError {
                     OfflineView(message: error) { model.retry() }

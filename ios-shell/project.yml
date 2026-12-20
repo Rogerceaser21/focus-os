@@ -27,12 +27,19 @@ targets:
       base:
         TARGETED_DEVICE_FAMILY: "1"
 
+    # Build 6: universal links from focusos.tech (the Claude Home Screen widget's
+    # Start meeting and Add task). The site serves /.well-known/apple-app-site-association.
+    entitlements:
+      path: FocusOSShell/FocusOSShell.entitlements
+      properties:
+        com.apple.developer.associated-domains:
+          - applinks:focusos.tech
     info:
       path: FocusOSShell/Info.plist
       properties:
         CFBundleDisplayName: Focus OS
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "5"
+        CFBundleVersion: "6"
         NSMicrophoneUsageDescription: "Focus OS uses the microphone for Brain Dump voice capture and meeting recordings."
         # Native meeting recorder keeps recording with the screen locked / app in background.
         UIBackgroundModes: [audio]

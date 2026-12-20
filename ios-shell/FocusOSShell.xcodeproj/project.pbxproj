@@ -9,14 +9,17 @@
 /* Begin PBXBuildFile section */
 		162ED1F604578EF191B10744 /* ChunkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A29EAE195EE962096ABE52AA /* ChunkStore.swift */; };
 		26AB254EA6295D851A83BA9E /* ShellWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EC1193334300D5A0EF6A68 /* ShellWebView.swift */; };
+		2DDFCBFE6F47D9C4F12641F9 /* ShellLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CDADCE739A7938701DC3317 /* ShellLinks.swift */; };
 		40DCE7BC5A84304383161A5F /* ShellWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EC1193334300D5A0EF6A68 /* ShellWebView.swift */; };
 		4166F3B7055FA9A97092B917 /* UploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2069DC27C5F897E08CE5D7 /* UploadQueue.swift */; };
 		56E16B40C13BA8C421E65E3E /* UploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2069DC27C5F897E08CE5D7 /* UploadQueue.swift */; };
 		6D385F27CD270A6F6551772A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6C8A4C85E799CBDA3F155A19 /* Assets.xcassets */; };
 		7FA5CF646D0FD4690BE3FB6E /* ChunkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A29EAE195EE962096ABE52AA /* ChunkStore.swift */; };
+		84359F63EA01AF4A5E121ADF /* ShellLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CDADCE739A7938701DC3317 /* ShellLinks.swift */; };
 		935814E3924B73347F1FFD79 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6C8A4C85E799CBDA3F155A19 /* Assets.xcassets */; };
 		9A20A0A473124C0C0EE284E8 /* FocusOSShellApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30DC28D12373418B01347AE /* FocusOSShellApp.swift */; };
 		A3B6F8F87C30D943D1F5E8F9 /* NativeRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5A63922FF6EB044D227995 /* NativeRecorder.swift */; };
+		B6AD7BD42FCEBB9CB048380D /* ShellLinksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4D73BE2C64672A52CA44E3 /* ShellLinksTests.swift */; };
 		E03612FEE9DC8A9278AFCC92 /* NativeRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5A63922FF6EB044D227995 /* NativeRecorder.swift */; };
 		E4286A0A9DCFC9200550C34B /* FocusOSShellApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30DC28D12373418B01347AE /* FocusOSShellApp.swift */; };
 		F8D4835A6B7579EC927BBFC4 /* NativeRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A320871A7C4DA66A648833 /* NativeRecorderTests.swift */; };
@@ -39,11 +42,14 @@
 		5A2069DC27C5F897E08CE5D7 /* UploadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadQueue.swift; sourceTree = "<group>"; };
 		6A5A63922FF6EB044D227995 /* NativeRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRecorder.swift; sourceTree = "<group>"; };
 		6C8A4C85E799CBDA3F155A19 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		6CDADCE739A7938701DC3317 /* ShellLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellLinks.swift; sourceTree = "<group>"; };
+		84B655B5F2233753B510C56D /* FocusOSShell.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FocusOSShell.entitlements; sourceTree = "<group>"; };
 		A29EAE195EE962096ABE52AA /* ChunkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChunkStore.swift; sourceTree = "<group>"; };
 		B4EC1193334300D5A0EF6A68 /* ShellWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellWebView.swift; sourceTree = "<group>"; };
 		C30DC28D12373418B01347AE /* FocusOSShellApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusOSShellApp.swift; sourceTree = "<group>"; };
 		C4528235173579BECBDDDD1E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		C75F45AA7FDB62006763AFA5 /* FocusOSShellTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FocusOSShellTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		FF4D73BE2C64672A52CA44E3 /* ShellLinksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellLinksTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -61,6 +67,7 @@
 			isa = PBXGroup;
 			children = (
 				51A320871A7C4DA66A648833 /* NativeRecorderTests.swift */,
+				FF4D73BE2C64672A52CA44E3 /* ShellLinksTests.swift */,
 			);
 			path = FocusOSShellTests;
 			sourceTree = "<group>";
@@ -70,9 +77,11 @@
 			children = (
 				6C8A4C85E799CBDA3F155A19 /* Assets.xcassets */,
 				A29EAE195EE962096ABE52AA /* ChunkStore.swift */,
+				84B655B5F2233753B510C56D /* FocusOSShell.entitlements */,
 				C30DC28D12373418B01347AE /* FocusOSShellApp.swift */,
 				C4528235173579BECBDDDD1E /* Info.plist */,
 				6A5A63922FF6EB044D227995 /* NativeRecorder.swift */,
+				6CDADCE739A7938701DC3317 /* ShellLinks.swift */,
 				B4EC1193334300D5A0EF6A68 /* ShellWebView.swift */,
 				5A2069DC27C5F897E08CE5D7 /* UploadQueue.swift */,
 			);
@@ -214,6 +223,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F8D4835A6B7579EC927BBFC4 /* NativeRecorderTests.swift in Sources */,
+				B6AD7BD42FCEBB9CB048380D /* ShellLinksTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,6 +234,7 @@
 				162ED1F604578EF191B10744 /* ChunkStore.swift in Sources */,
 				E4286A0A9DCFC9200550C34B /* FocusOSShellApp.swift in Sources */,
 				A3B6F8F87C30D943D1F5E8F9 /* NativeRecorder.swift in Sources */,
+				2DDFCBFE6F47D9C4F12641F9 /* ShellLinks.swift in Sources */,
 				26AB254EA6295D851A83BA9E /* ShellWebView.swift in Sources */,
 				4166F3B7055FA9A97092B917 /* UploadQueue.swift in Sources */,
 			);
@@ -236,6 +247,7 @@
 				7FA5CF646D0FD4690BE3FB6E /* ChunkStore.swift in Sources */,
 				9A20A0A473124C0C0EE284E8 /* FocusOSShellApp.swift in Sources */,
 				E03612FEE9DC8A9278AFCC92 /* NativeRecorder.swift in Sources */,
+				84359F63EA01AF4A5E121ADF /* ShellLinks.swift in Sources */,
 				40DCE7BC5A84304383161A5F /* ShellWebView.swift in Sources */,
 				56E16B40C13BA8C421E65E3E /* UploadQueue.swift in Sources */,
 			);
@@ -273,6 +285,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = FocusOSShell/FocusOSShell.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = FocusOSShell/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -386,6 +399,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = FocusOSShell/FocusOSShell.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = FocusOSShell/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
