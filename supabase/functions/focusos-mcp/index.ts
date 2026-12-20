@@ -109,6 +109,64 @@ async function resolveUserIdFromWorkOSToken(token: string): Promise<string | nul
   }
 }
 
+// Tool marks (MCP annotations). Clients such as Claude's Home Screen widgets
+// run a tool without a tap only when it is marked read-only, and treat an
+// unmarked write as destructive (an extra confirming tap).
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+const SAFE_WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+
+// The app saves due_date as the picked LOCAL day's midnight as a UTC instant
+// (Dubai midnight = 20:00 UTC the day before). "Due today" therefore means
+// every instant inside the user's local day: [local 00:00, next local 00:00).
+const DEFAULT_TIME_ZONE = "Asia/Dubai";
+
+function tzOffsetMs(timeZone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(at);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return asUtc - (at.getTime() - at.getMilliseconds());
+}
+
+function localMidnightUtc(timeZone: string, y: number, m: number, d: number): Date {
+  const guess = Date.UTC(y, m - 1, d);
+  let start = guess - tzOffsetMs(timeZone, new Date(guess));
+  start = guess - tzOffsetMs(timeZone, new Date(start)); // second pass for DST edges
+  return new Date(start);
+}
+
+function localDayRangeUtc(timeZone: string, now: Date = new Date()): { start: string; end: string } {
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now); // YYYY-MM-DD
+  const [y, m, d] = ymd.split("-").map(Number);
+  const start = localMidnightUtc(timeZone, y, m, d);
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  const end = localMidnightUtc(timeZone, next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate());
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+function validTimeZone(tz: string | undefined): string {
+  if (!tz) return DEFAULT_TIME_ZONE;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz;
+  } catch {
+    return DEFAULT_TIME_ZONE;
+  }
+}
+
 function ok(text: unknown) {
   return {
     content: [
@@ -178,6 +236,7 @@ function getUserId(ctx: any): string {
 mcp.tool("list_projects", {
   description:
     "List all projects owned by the authenticated Focus OS user. Archived projects are excluded unless include_archived is true. Rows carry archived_at (null = active) and parent_project_id (null = top-level).",
+  annotations: READ_ONLY,
   inputSchema: z.object({
     include_archived: z.boolean().optional().describe("Include archived projects (default false)"),
   }),
@@ -196,22 +255,31 @@ mcp.tool("list_projects", {
 
 mcp.tool("list_tasks", {
   description:
-    "List tasks for the authenticated user. Optional filters: project_id, status, due_today, limit.",
+    "List tasks for the authenticated user. Optional filters: project_id, status, due_today (every task due inside the user's local day; time_zone is an IANA name, default Asia/Dubai), include_description (default true; false leaves the description out for a lighter reply), limit.",
+  annotations: READ_ONLY,
   inputSchema: z.object({
     project_id: z.string().optional(),
     status: z.enum(["todo", "in-progress", "completed"]).optional(),
     due_today: z.boolean().optional(),
+    time_zone: z.string().optional().describe("IANA time zone for due_today, e.g. Asia/Dubai (default)"),
+    include_description: z.boolean().optional().describe("Include the description field (default true)"),
     limit: z.number().optional(),
   }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
+    const columns = args?.include_description === false
+      ? "id, title, status, priority, due_date, start_date, end_date, project_id, created_at, completed_at"
+      : "id, title, description, status, priority, due_date, start_date, end_date, project_id, created_at, completed_at";
     let q = admin
       .from("focusos_tasks")
-      .select("id, title, description, status, priority, due_date, start_date, end_date, project_id, created_at, completed_at")
+      .select(columns)
       .eq("user_id", userId);
     if (args?.project_id) q = q.eq("project_id", args.project_id);
     if (args?.status) q = q.eq("status", args.status);
-    if (args?.due_today) q = q.eq("due_date", new Date().toISOString().slice(0, 10));
+    if (args?.due_today) {
+      const { start, end } = localDayRangeUtc(validTimeZone(args?.time_zone));
+      q = q.gte("due_date", start).lt("due_date", end);
+    }
     q = q.order("created_at", { ascending: false }).limit(Math.min(Math.max(args?.limit ?? 50, 1), 200));
     const { data, error } = await q;
     if (error) return err(error.message);
@@ -221,6 +289,7 @@ mcp.tool("list_tasks", {
 
 mcp.tool("get_task", {
   description: "Get a single task by id (must belong to the authenticated user).",
+  annotations: READ_ONLY,
   inputSchema: z.object({ id: z.string() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
@@ -242,6 +311,7 @@ mcp.tool("get_task", {
 
 mcp.tool("list_meetings", {
   description: "List the user's meetings (most recent first). Optional limit (default 20, max 100).",
+  annotations: READ_ONLY,
   inputSchema: z.object({ limit: z.number().optional() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
@@ -258,6 +328,7 @@ mcp.tool("list_meetings", {
 
 mcp.tool("get_meeting", {
   description: "Get a single meeting by id (must belong to the authenticated user).",
+  annotations: READ_ONLY,
   inputSchema: z.object({ id: z.string() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
@@ -275,6 +346,7 @@ mcp.tool("get_meeting", {
 
 mcp.tool("search", {
   description: "Search the user's tasks and projects by case-insensitive substring on title/name.",
+  annotations: READ_ONLY,
   inputSchema: z.object({ query: z.string() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
@@ -607,6 +679,7 @@ mcp.tool("update_task", {
 
 mcp.tool("complete_task", {
   description: "Mark a task as completed.",
+  annotations: SAFE_WRITE,
   inputSchema: z.object({ id: z.string() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
@@ -737,6 +810,7 @@ mcp.tool("reset_task_timer", {
 mcp.tool("get_task_images", {
   description:
     "List images attached to a task. Returns [{ path, url, legacy }]. Storage-backed entries include a public URL; legacy base64 entries return url=null and a truncated path preview.",
+  annotations: READ_ONLY,
   inputSchema: z.object({ id: z.string() }),
   handler: async (args, ctx) => {
     const userId = getUserId(ctx);
