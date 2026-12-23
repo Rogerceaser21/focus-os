@@ -54,11 +54,6 @@ serve(async (req) => {
       return json(400, { success: false, error: 'User email and new password are required' });
     }
 
-    const { error: patchError } = await supabase.rpc('dreamlit_auth_admin_executor', {
-      command: "UPDATE auth.users SET email_change = '' WHERE email_change IS NULL"
-    });
-    if (patchError) console.warn('Self-healing patch warning (non-fatal):', patchError.message);
-
     let targetUser = null; let page = 1; const perPage = 1000;
     while (!targetUser) {
       const { data: users, error: userError } = await supabase.auth.admin.listUsers({ page, perPage });
