@@ -2258,10 +2258,6 @@ export type Database = {
       }
       att_replace_note_overrides: { Args: { p_rows: Json }; Returns: number }
       att_weekly_counts: { Args: Record<PropertyKey, never>; Returns: Json }
-      dreamlit_auth_admin_executor: {
-        Args: { command: string }
-        Returns: undefined
-      }
       feedback_grant_access: { Args: { p_email: string }; Returns: boolean }
       focusos_can_access_task_image: {
         Args: { _file_owner_id: string; _user_id: string }
